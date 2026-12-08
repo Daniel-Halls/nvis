@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>nVIS — Neuroimaging Visualization &amp; Atlas Lookup</title>
+  <link rel="stylesheet" href="/css/nvis.css">
+  <script src="https://cdn.jsdelivr.net/npm/@niivue/niivue@0.69.0/dist/niivue.umd.js"></script>
+</head>
+
+<body>
+  <!-- Top Workstation Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M12 3v18M3 12h18"></path>
+          <circle cx="12" cy="12" r="3" fill="currentColor"></circle>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>nVIS</h1>
+        <span id="scene-title" title="Active Scene">Ready — Open NIfTI, CIFTI, GIfTI, or Tractography</span>
+      </div>
+    </div>
+
+    <div class="toolbar-center">
+      <!-- Host & File Actions -->
+      <div class="tool-group">
+        <label class="inline-label" for="host-select">Host</label>
+        <select id="host-select" class="compact-select" onchange="onHostSelectChange(this.value)"
+          title="Select localhost or remote SSH host">
+          <option value="localhost">localhost</option>
+        </select>
+        <button id="btn-open-volume" class="primary-btn" onclick="openFileExplorerModal('replace')"
+          title="Open a neuroimaging file (replaces current scene)">
+          Open
+        </button>
+        <button id="btn-add-overlay" class="secondary-btn" onclick="openFileExplorerModal('overlay')"
+          title="Add a volume overlay, cortical surface, CIFTI layer, or tractography file">
+          + Overlay
+        </button>
+        <div class="demo-dropdown">
+          <button id="btn-demo-volume" class="secondary-btn" onclick="loadDemoVolume()"
+            title="Load MNI152 T1w template volume">
+            MNI152
+          </button>
+          <button id="btn-demo-surface" class="secondary-btn" onclick="loadDemoSurface()"
+            title="Load cortical surface mesh with statistical overlay demo">
+            Surface Demo
+          </button>
+        </div>
+        <input type="file" id="browser-file-picker" style="display: none;" multiple
+          accept=".nii,.nii.gz,.nii.zst,.dscalar.nii,.dtseries.nii,.dlabel.nii,.gii,.surf.gii,.func.gii,.shape.gii,.label.gii,.mz3,.mgh,.mgz,.dcm,.ima,.nrrd,.nhdr,.img,.hdr,.vtk,.vtp,.stl,.obj,.ply,.tck,.trk,.trx,.gz"
+          onchange="handleBrowserFileSelected(event)">
+      </div>
+
+      <!-- View Mode Switcher -->
+      <div class="segmented-group" role="group" aria-label="View Modes">
+        <button id="btn-multi" class="active" onclick="setViewMode('multi')">Multi</button>
+        <button id="btn-axial" onclick="setViewMode('axial')">Axial</button>
+        <button id="btn-coronal" onclick="setViewMode('coronal')">Coronal</button>
+        <button id="btn-sagittal" onclick="setViewMode('sagittal')">Sagittal</button>
+        <button id="btn-3d" onclick="setViewMode('render3d')">3D</button>
+        <button id="btn-mosaic" onclick="setViewMode('mosaic')">Mosaic</button>
+      </div>
+
+      <!-- Display Options -->
+      <div class="tool-group">
+        <button id="btn-toggle-rad" class="secondary-btn" onclick="toggleRadiological()"
+          title="Toggle Neurological vs Radiological left-right convention">Neuro</button>
+        <button id="btn-toggle-interp" class="secondary-btn" onclick="toggleInterpolation()"
+          title="Toggle Linear vs Nearest-Neighbor interpolation (use Nearest for atlases)">Linear</button>
+        <button id="btn-toggle-cbar" class="secondary-btn active" onclick="toggleColorbar()"
+          title="Toggle Colorbar visibility">CBar</button>
+        <button id="btn-screenshot" class="secondary-btn" onclick="saveScreenshot()"
+          title="Save canvas PNG screenshot">PNG</button>
+        <select id="theme-select" class="compact-select" onchange="applyThemeByName(this.value)"
+          title="Switch UI color theme">
+          <option value="nvis-grid">nVIS Grid</option>
+          <option value="nord">Nord</option>
+          <option value="catppuccin">Catppuccin</option>
+          <option value="obsidian">Obsidian</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="toolbar-right">
+      <span id="coords-mni" class="coord-pill" title="Current Crosshair MNI Coordinates">MNI: (0.0, 0.0, 0.0)</span>
+      <span id="intensity-val" class="coord-pill" title="Voxel / Vertex Value">Val: --</span>
+      <button id="btn-toggle-layers" class="secondary-btn active" onclick="toggleSidebar('left')"
+        title="Toggle Layers &amp; Surface panel">Layers</button>
+      <button id="btn-toggle-lookup" class="primary-btn" onclick="toggleSidebar('right')"
+        title="Toggle FSL Atlas, Neurosynth Lookup &amp; Header panel">Lookup</button>
+    </div>
+  </header>
+
+  <!-- Main 3-Column Workstation Body -->
+  <div class="workspace">
+    <!-- Left Sidebar: Layer Stack, Surface/CIFTI Controls, 4D Scrubber -->
+    <aside id="sidebar-left" class="sidebar sidebar-left">
+      <div class="sidebar-section">
+        <div class="section-header">
+          <h2>Layers &amp; Overlays</h2>
+          <div class="section-actions">
+            <button class="mini-btn" onclick="openFileExplorerModal('overlay')" title="Add volume, surface, or CIFTI">+ Add</button>
+            <button class="mini-btn" onclick="clearScene()" title="Clear all loaded layers">Clear</button>
+          </div>
+        </div>
+
+        <div id="layers-list" class="layers-list">
+          <div class="empty-panel-hint">
+            No files loaded yet.<br>
+            Open a <strong>NIfTI</strong>, <strong>CIFTI</strong> (<code>.dscalar.nii</code>, <code>.dtseries.nii</code>, <code>.dlabel.nii</code>), <strong>GIfTI</strong> (<code>.surf.gii</code>), or drag &amp; drop files onto the canvas.
+          </div>
+        </div>
+      </div>
+
+      <!-- 4D / Multi-Map Scrubber (auto-shown when >1 frame) -->
+      <div id="scrubber-section" class="sidebar-section" style="display: none;">
+        <div class="section-header">
+          <h2>4D Frame / Map</h2>
+          <span id="frame-counter" class="mono-badge">0 / 0</span>
+        </div>
+        <div class="scrubber-controls">
+          <button class="mini-btn" onclick="stepFrame4D(-1)" title="Previous Frame">&lsaquo;</button>
+          <button id="btn-play-4d" class="mini-btn" onclick="togglePlay4D()" title="Play / Pause 4D sequence">Play</button>
+          <button class="mini-btn" onclick="stepFrame4D(1)" title="Next Frame">&rsaquo;</button>
+          <input type="range" id="frame-slider" min="0" max="0" value="0" oninput="setFrame4DIndex(parseInt(this.value, 10))">
+        </div>
+      </div>
+
+      <!-- Display & 3D Viewport Settings -->
+      <div class="sidebar-section">
+        <div class="section-header">
+          <h2>Viewport &amp; 3D</h2>
+          <button class="mini-btn" onclick="resetCamera()" title="Reset 3D camera angle &amp; clip plane">Reset View</button>
+        </div>
+        <div class="control-grid">
+          <div class="control-row">
+            <label for="crosshair-width-slider">Crosshair</label>
+            <input type="range" id="crosshair-width-slider" min="0" max="3" step="0.25" value="1"
+              oninput="onCrosshairWidthChange(this.value)">
+          </div>
+          <div class="control-row">
+            <label for="clip-depth-slider">3D Clip</label>
+            <input type="range" id="clip-depth-slider" min="-1" max="2" step="0.05" value="2"
+              oninput="onClipDepthChange(this.value)">
+          </div>
+          <div class="control-row">
+            <label for="mesh-shader-select">Surface Shader</label>
+            <select id="mesh-shader-select" class="compact-select" onchange="onGlobalMeshShaderChange(this.value)">
+              <option value="Phong">Phong</option>
+              <option value="Matcap">Matcap</option>
+              <option value="Flat">Flat</option>
+              <option value="Toon">Toon</option>
+              <option value="Outline">Outline</option>
+              <option value="Rim">Rim</option>
+              <option value="Silhouette">Silhouette</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center WebGL2 Canvas -->
+    <main id="canvas-container" class="canvas-container">
+      <canvas id="gl"></canvas>
+
+      <div id="cifti-banner" class="floating-banner" style="display: none;">
+        <span id="cifti-banner-msg"></span>
+        <div class="banner-actions">
+          <button class="mini-btn" onclick="openFileExplorerModal('overlay')">Pick Local Surface</button>
+          <button class="mini-btn" onclick="hideCiftiBanner()">&times;</button>
+        </div>
+      </div>
+
+      <div id="hud" class="hud">
+        <div><strong>Host:</strong> <span id="hud-host">localhost</span> &bull; <strong>Layers:</strong> <span id="hud-layers">0</span></div>
+        <div id="hud-anatomy" class="hud-anatomy">Click brain or press Lookup to decode MNI coordinates</div>
+      </div>
+
+      <div id="controls-hint" class="controls-hint">
+        Left-drag: Slice / Rotate &bull; Right-drag: Window / Zoom &bull; Scroll: Slice &bull; Drop NIfTI/CIFTI/GIfTI
+      </div>
+    </main>
+
+    <!-- Right Sidebar: FSL Atlas Lookup, Neurosynth, Reverse Region Search & Header Inspector -->
+    <aside id="sidebar-right" class="sidebar sidebar-right">
+      <div class="sidebar-tabs">
+        <button id="rtab-lookup" class="tab-btn active" onclick="switchRightTab('lookup')">What's This?</button>
+        <button id="rtab-search" class="tab-btn" onclick="switchRightTab('search')">Region Search</button>
+        <button id="rtab-header" class="tab-btn" onclick="switchRightTab('header')">Header</button>
+      </div>
+
+      <!-- TAB 1: Coordinate Lookup (FSL 20 Atlases + Neurosynth) -->
+      <div id="pane-lookup" class="tab-pane active">
+        <div class="coord-jump-bar">
+          <div class="coord-inputs">
+            <label>X <input type="number" id="input-mni-x" step="1" value="-24"></label>
+            <label>Y <input type="number" id="input-mni-y" step="1" value="-2"></label>
+            <label>Z <input type="number" id="input-mni-z" step="1" value="-20"></label>
+          </div>
+          <div class="coord-jump-actions">
+            <button class="secondary-btn" onclick="jumpToInputMNI()" title="Move crosshair to entered MNI coordinates">Jump</button>
+            <button id="btn-whats-this" class="primary-btn" onclick="queryCurrentCoordinates()" title="Query 20 offline FSL atlases + Neurosynth">Decode</button>
+          </div>
+        </div>
+
+        <div class="lookup-options-bar">
+          <label class="checkbox-label" title="Automatically decode offline FSL anatomy when clicking the brain">
+            <input type="checkbox" id="live-lookup-checkbox" checked> Live FSL
+          </label>
+          <label class="inline-label" for="min-prob-select">Min %</label>
+          <select id="min-prob-select" class="compact-select" onchange="queryCurrentCoordinates()">
+            <option value="1">1%</option>
+            <option value="5" selected>5%</option>
+            <option value="10">10%</option>
+            <option value="25">25%</option>
+          </select>
+          <select id="atlas-filter-select" class="compact-select" onchange="queryCurrentCoordinates()" title="Filter by FSL Atlas">
+            <option value="">All 20 Atlases</option>
+          </select>
+        </div>
+
+        <div class="subtab-bar">
+          <button id="tab-btn-fsl" class="subtab-btn active" onclick="switchLocationSubtab('fsl')">FSL Anatomy (0)</button>
+          <button id="tab-btn-neurosynth" class="subtab-btn" onclick="switchLocationSubtab('neurosynth')">Neurosynth (0)</button>
+          <span id="lookup-source-badge" class="source-badge">ready</span>
+        </div>
+
+        <div id="lookup-loading" class="panel-loading" style="display: none;">
+          <div class="spinner"></div>
+          <span>Decoding FSL atlases &amp; Neurosynth...</span>
+        </div>
+
+        <div id="lookup-error" class="panel-error" style="display: none;"></div>
+
+        <!-- FSL Anatomy Results -->
+        <div id="fsl-table-container" class="result-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Atlas</th>
+                <th>Region / Tract</th>
+                <th class="num-col">Prob.</th>
+              </tr>
+            </thead>
+            <tbody id="fsl-table-body">
+              <tr>
+                <td colspan="3" class="empty-cell">Click on the brain or click <strong>Decode</strong> to inspect 20 offline FSL atlases.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Neurosynth Results -->
+        <div id="neurosynth-table-container" class="result-scroll" style="display: none;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Term</th>
+                <th class="num-col">Z</th>
+                <th>P(T|A)</th>
+              </tr>
+            </thead>
+            <tbody id="neurosynth-table-body">
+              <tr>
+                <td colspan="4" class="empty-cell">Click <strong>Decode</strong> to query Neurosynth functional associations.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="lookup-footer">
+          <button class="mini-btn" onclick="copyCurrentMNI()" title="Copy MNI coordinates to clipboard">Copy MNI</button>
+          <button id="btn-copy-md" class="mini-btn" onclick="copyLookupMarkdown()" title="Copy Markdown table">Copy Markdown</button>
+          <button id="btn-copy-json" class="mini-btn" onclick="copyLookupJSON()" title="Copy JSON payload">Copy JSON</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: Reverse Anatomical Region Search -->
+      <div id="pane-search" class="tab-pane">
+        <div class="search-bar">
+          <input type="text" id="region-search-input"
+            placeholder="Search brain region (e.g. Amygdala, Insula, Broca, CST)..."
+            onkeydown="if(event.key==='Enter') runRegionSearch()">
+          <button class="primary-btn" onclick="runRegionSearch()">Search</button>
+        </div>
+        <div id="region-search-meta" class="search-meta">
+          Search across 20 bundled FSL atlases and click any result to jump the crosshair to its MNI center of gravity.
+        </div>
+        <div class="result-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Region</th>
+                <th>Atlas</th>
+                <th class="num-col">MNI (x,y,z)</th>
+              </tr>
+            </thead>
+            <tbody id="region-search-body">
+              <tr>
+                <td colspan="3" class="empty-cell">Type a structure or tract name above and press Enter.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: Header Inspector -->
+      <div id="pane-header" class="tab-pane">
+        <div id="header-inspector-content" class="header-inspector-scroll">
+          <div class="empty-panel-hint">
+            Open a local or remote file to inspect its NIfTI-1/2, CIFTI-2, or GIfTI header metadata, voxel dimensions, orientation, brain structures, and map names.
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Unified Local & Remote SSH File Explorer Modal -->
+  <div id="file-explorer-modal" class="modal-backdrop" style="display: none;" onclick="onModalBackdropClick(event)">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title">
+          <h3 id="modal-explorer-heading">File Explorer — localhost</h3>
+          <span id="modal-explorer-subtitle" class="modal-subtitle">Browse NIfTI, CIFTI, GIfTI surfaces, and tractography</span>
+        </div>
+        <button class="close-btn" onclick="closeFileExplorerModal()" title="Close">&times;</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <div class="quick-nav">
+          <div class="host-box">
+            <span>Host:</span>
+            <select id="modal-host-select" class="compact-select" onchange="onHostSelectChange(this.value)">
+              <option value="localhost">localhost</option>
+            </select>
+          </div>
+          <button class="secondary-btn" onclick="navigateDir('workspace')">Workspace</button>
+          <button class="secondary-btn" onclick="navigateDir('home')">Home</button>
+          <button id="btn-nav-up" class="secondary-btn" onclick="navigateUp()">&uarr; Up</button>
+        </div>
+        <div class="system-actions">
+          <button id="btn-system-dialog" class="secondary-btn" onclick="openSystemFileDialog()">System Dialog</button>
+          <button class="secondary-btn" onclick="triggerBrowserFilePicker()">Local Upload</button>
+        </div>
+      </div>
+
+      <div class="path-bar-container">
+        <span class="path-label">Path:</span>
+        <input type="text" id="fs-current-path-input"
+          onkeydown="if(event.key==='Enter') navigateToCustomPath(this.value)" placeholder="/path/to/folder">
+        <button class="secondary-btn"
+          onclick="navigateToCustomPath(document.getElementById('fs-current-path-input').value)">Go</button>
+      </div>
+
+      <div class="filter-bar">
+        <input type="text" id="fs-filter-input"
+          placeholder="Filter files (e.g. sub-01, .nii.gz, .dscalar.nii, .surf.gii)"
+          oninput="renderFsEntries()">
+        <select id="fs-kind-filter" class="compact-select" onchange="renderFsEntries()">
+          <option value="neuro">All Neuro</option>
+          <option value="volume">Volumes (NIfTI)</option>
+          <option value="cifti">CIFTI / Overlays</option>
+          <option value="surface">Surfaces (GIfTI/MZ3)</option>
+          <option value="tractography">Tractography</option>
+          <option value="all">All Files</option>
+        </select>
+      </div>
+
+      <div id="fs-error-banner" class="fs-error-banner"></div>
+
+      <div class="fs-list-container">
+        <table class="fs-table">
+          <thead>
+            <tr>
+              <th style="width: 52%;">Name</th>
+              <th style="width: 16%;">Kind</th>
+              <th style="width: 14%;">Size</th>
+              <th style="width: 18%;">Modified</th>
+            </tr>
+          </thead>
+          <tbody id="fs-entries-body"></tbody>
+        </table>
+        <div id="fs-empty-msg" class="fs-empty-state" style="display: none;">
+          No matching neuroimaging files found in this folder.
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="selected-file-info">
+          <span id="selected-file-label">Selected: <em>None</em></span>
+        </div>
+        <div class="modal-footer-btns">
+          <button class="secondary-btn" onclick="closeFileExplorerModal()">Cancel</button>
+          <button id="btn-confirm-overlay" class="secondary-btn" onclick="confirmOpenSelectedFile('overlay')" disabled>+ Add Overlay</button>
+          <button id="btn-confirm-open" class="primary-btn" onclick="confirmOpenSelectedFile('replace')" disabled>Open</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js"></script>
+</body>
+
+</html>
