@@ -1709,6 +1709,28 @@ async function openSystemFileDialog() {
   if (btn) btn.disabled = true;
   clearExplorerError();
   try {
+    const tauriOpen = window.__TAURI__?.dialog?.open;
+    if (typeof tauriOpen === "function") {
+      const selected = await tauriOpen({
+        directory: false,
+        multiple: false,
+        title: "Select Neuroimaging File (NIfTI, CIFTI, GIfTI, Tractography)",
+        filters: [{
+          name: "Neuroimaging Files",
+          extensions: [
+            "nii", "gz", "zst", "gii", "mz3", "mgh", "mgz",
+            "dcm", "ima", "nrrd", "nhdr", "img", "hdr",
+            "vtk", "vtp", "stl", "obj", "ply", "tck", "trk", "trx"
+          ]
+        }]
+      });
+      if (selected && typeof selected === "string") {
+        await openVolumePath(selected, "localhost", explorerOpenMode);
+        return;
+      }
+      if (selected === null) return;
+    }
+
     const res = await fetch("/api/open-dialog", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -17,6 +17,7 @@ from nvis.fsl_atlas import (
 )
 from nvis.header_inspector import NeuroHeaderInspector
 from nvis.headless_qa import HeadlessQAGenerator, PurePNGWriter
+from nvis.launcher import NVisDesktopLauncher
 from nvis.mcp_server import NVisMCPServer
 from nvis.neurosynth import (
     NeurosynthAssociation,
@@ -37,6 +38,7 @@ from nvis.server import (
     NVisServer,
     find_available_port,
 )
+from nvis.sidecar import NVisSidecarRunner
 from nvis.ssh_pool import SSHControlMasterPool
 from nvis.themes import ThemeRegistry
 
@@ -52,9 +54,11 @@ __all__: list[str] = [
     "HeadlessQAGenerator",
     "LocalFileExplorer",
     "NVisBridgeHandler",
+    "NVisDesktopLauncher",
     "NVisHTTPServer",
     "NVisMCPServer",
     "NVisServer",
+    "NVisSidecarRunner",
     "NeuroHeaderInfo",
     "NeuroHeaderInspector",
     "NeurosynthAssociation",

@@ -128,6 +128,8 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html"):
             self._serve_static_file("index.html")
+        elif path == "/splash.html":
+            self._serve_static_file("splash.html")
         elif path.startswith("/css/") or path.startswith("/js/"):
             self._serve_static_file(path.lstrip("/"))
         elif path == "/api/scene":

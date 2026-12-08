@@ -1,16 +1,13 @@
-"""Command-line interface for the nVIS neuroimaging visualization platform.
+"""Command-line interface for the nVIS standalone neuroimaging platform.
 
-Provides interactive WebGL2 visualization for NIfTI, CIFTI, GIfTI, and
-tractography files, registration comparison, offline 20-atlas FSL MNI lookup,
-reverse brain region search, Neurosynth functional decoding, header inspection,
-headless QA snapshots, remote byte-range serving, and MCP server execution.
+Launches the native Rust/Tauri v2 desktop GUI by default for NIfTI, CIFTI,
+GIfTI, and tractography visualization, with optional browser fallback (`--web`),
+offline 20-atlas FSL MNI lookup, reverse region search, Neurosynth decoding,
+header inspection, headless QA snapshots, remote byte-range serving, and MCP.
 """
 
 import contextlib
 import json
-import time
-import uuid
-import webbrowser
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,11 +22,11 @@ from nvis.fsl_atlas import (
 )
 from nvis.header_inspector import NeuroHeaderInspector
 from nvis.headless_qa import HeadlessQAGenerator
+from nvis.launcher import NVisDesktopLauncher
 from nvis.mcp_server import NVisMCPServer
 from nvis.neurosynth import NeurosynthResult, query_neurosynth_coordinates
 from nvis.range_server import ByteRangeHTTPServer
-from nvis.schemas import NeuroHeaderInfo, NiiVueLayerSpec, NiiVueSceneSpec
-from nvis.server import NVisServer
+from nvis.schemas import NeuroHeaderInfo
 
 
 class NVisCLI:
@@ -63,7 +60,7 @@ class NVisCLI:
         self.cli_app: typer.Typer = typer.Typer(
             name="nvis",
             help=(
-                "nVIS: Interactive WebGL2 NIfTI, CIFTI, and GIfTI "
+                "nVIS: Standalone Native Rust/Tauri NIfTI, CIFTI, and GIfTI "
                 "Visualization & Atlas Lookup Platform"
             ),
             add_completion=False,
@@ -71,7 +68,7 @@ class NVisCLI:
         self.cli_app.callback(invoke_without_command=True)(self.main)
         self.cli_app.command(
             name="view",
-            help="Launch interactive WebGL2 viewer with optional neuroimaging files.",
+            help="Open neuroimaging files in the standalone nVIS desktop GUI.",
         )(self.view_cmd)
         self.cli_app.command(
             name="compare",
@@ -86,7 +83,7 @@ class NVisCLI:
         )(self.lookup_cmd)
         self.cli_app.command(
             name="search",
-            help="Reverse anatomical search across 20 FSL atlases for MNI coordinates.",
+            help="Reverse anatomical search across 20 FSL atlases for MNI coords.",
         )(self.search_cmd)
         self.cli_app.command(
             name="atlases",
@@ -98,7 +95,7 @@ class NVisCLI:
         )(self.inspect_cmd)
         self.cli_app.command(
             name="qa",
-            help="Generate headless orthographic or registration overlay PNG snapshot.",
+            help="Generate headless orthographic or registration overlay PNG.",
         )(self.qa_cmd)
         self.cli_app.command(
             name="range-server",
@@ -108,41 +105,6 @@ class NVisCLI:
             name="mcp",
             help="Run nVIS Model Context Protocol (MCP) stdio server.",
         )(self.mcp_cmd)
-
-    def _serve_blocking(
-        self,
-        server: NVisServer,
-        open_browser: bool,
-    ) -> None:
-        """Start nVIS server, optionally open browser, and block until Ctrl+C.
-
-        Parameters
-        ------------
-        server: NVisServer
-            Configured server instance.
-        open_browser: bool
-            Whether to launch the default web browser.
-
-        Returns
-        --------
-            None: NoneType object
-                Runs server until keyboard interrupt.
-        """
-        url: str = server.start()
-        self.console.print(
-            f"[bold cyan]nVIS[/bold cyan] running at [bold green]{url}[/bold green] "
-            "(press Ctrl+C to stop)"
-        )
-        if open_browser:
-            with contextlib.suppress(Exception):
-                webbrowser.open(url)
-        try:
-            while True:
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.stop()
 
     def main(
         self,
@@ -155,20 +117,38 @@ class NVisCLI:
                 help="Show nVIS version and exit.",
             ),
         ] = False,
+        workspace: Annotated[
+            Path | None,
+            typer.Option(
+                "--workspace",
+                "-w",
+                help="Default workspace directory for file explorer.",
+            ),
+        ] = None,
+        web: Annotated[
+            bool,
+            typer.Option(
+                "--web",
+                help="Run in web browser mode instead of native Rust GUI.",
+            ),
+        ] = False,
         port: Annotated[
             int,
-            typer.Option("--port", "-p", help="HTTP server port."),
+            typer.Option("--port", "-p", help="HTTP port (web mode only)."),
         ] = 8421,
         host: Annotated[
             str,
-            typer.Option("--host", help="Bind host address."),
+            typer.Option("--host", help="Bind host address (web mode only)."),
         ] = "127.0.0.1",
         no_open: Annotated[
             bool,
-            typer.Option("--no-open", help="Start server without opening browser."),
+            typer.Option(
+                "--no-open",
+                help="Do not open system browser in --web mode.",
+            ),
         ] = False,
     ) -> None:
-        """Default callback launching nVIS WebGL2 visualizer when invoked bare.
+        """Launch standalone Rust/Tauri nVIS GUI when invoked with no subcommand.
 
         Parameters
         ------------
@@ -176,27 +156,35 @@ class NVisCLI:
             Typer execution context.
         version: bool
             Print version and exit. Defaults to False.
+        workspace: Path | None
+            Default workspace directory. Defaults to None (cwd).
+        web: bool
+            Launch in browser mode instead of native desktop GUI.
         port: int
-            Preferred HTTP server port. Defaults to 8421.
+            Preferred HTTP server port in web mode. Defaults to 8421.
         host: str
-            Bind host address. Defaults to '127.0.0.1'.
+            Bind host address in web mode. Defaults to '127.0.0.1'.
         no_open: bool
-            Suppress automatic browser launch. Defaults to False.
+            Suppress automatic browser launch in web mode. Defaults to False.
 
         Returns
         --------
             None: NoneType object
-                Launches viewer or delegates to invoked subcommand.
+                Launches desktop GUI or delegates to invoked subcommand.
         """
         if version:
             self.console.print(f"nvis version {self.VERSION}")
             return
         if ctx.invoked_subcommand is not None:
             return
-        server: NVisServer = NVisServer(
-            host=host, port=port, workspace_dir=Path.cwd()
+
+        launcher: NVisDesktopLauncher = NVisDesktopLauncher(
+            workspace_dir=workspace if workspace is not None else Path.cwd(),
+            host=host,
+            port=port,
+            open_browser=not no_open,
         )
-        self._serve_blocking(server, open_browser=not no_open)
+        launcher.launch(web=web)
 
     def view_cmd(
         self,
@@ -239,20 +227,30 @@ class NVisCLI:
                 help="Initial MNI crosshair coordinates (X Y Z).",
             ),
         ] = None,
+        web: Annotated[
+            bool,
+            typer.Option(
+                "--web",
+                help="Run in web browser mode instead of native Rust GUI.",
+            ),
+        ] = False,
         port: Annotated[
             int,
-            typer.Option("--port", "-p", help="HTTP server port."),
+            typer.Option("--port", "-p", help="HTTP port (web mode only)."),
         ] = 8421,
         host: Annotated[
             str,
-            typer.Option("--host", help="Bind host address."),
+            typer.Option("--host", help="Bind host address (web mode only)."),
         ] = "127.0.0.1",
         no_open: Annotated[
             bool,
-            typer.Option("--no-open", help="Do not automatically open browser."),
+            typer.Option(
+                "--no-open",
+                help="Do not open system browser in --web mode.",
+            ),
         ] = False,
     ) -> None:
-        """Launch nVIS WebGL2 visualizer pre-loaded with specified files.
+        """Launch standalone nVIS desktop GUI pre-loaded with specified files.
 
         Parameters
         ------------
@@ -266,36 +264,36 @@ class NVisCLI:
             Initial slice layout mode.
         mni: tuple[float, float, float] | None
             Initial MNI coordinates.
+        web: bool
+            Force web browser mode instead of native desktop GUI.
         port: int
-            Server port.
+            Server port in web mode.
         host: str
-            Server bind host.
+            Server bind host in web mode.
         no_open: bool
-            Suppress opening browser.
+            Suppress opening browser in web mode.
 
         Returns
         --------
             None: NoneType object
-                Starts viewer server and loads requested scene.
+                Launches desktop GUI with requested neuroimaging scene.
         """
-        file_list: list[Path | str] = list(files or [])
-        overlay_list: list[Path | str] = list(overlay or [])
-        surface_list: list[Path | str] = list(surface or [])
+        file_list: list[Path] = list(files or [])
         ws_dir: Path = (
-            Path(file_list[0]).resolve().parent if file_list else Path.cwd()
+            file_list[0].resolve().parent if file_list else Path.cwd()
         )
-        server: NVisServer = NVisServer(
-            host=host, port=port, workspace_dir=ws_dir
+        launcher: NVisDesktopLauncher = NVisDesktopLauncher(
+            workspace_dir=ws_dir,
+            files=file_list,
+            overlays=list(overlay or []),
+            surfaces=list(surface or []),
+            slice_type=slice_type,
+            crosshair_mni=mni if mni is not None else (0.0, 0.0, 0.0),
+            host=host,
+            port=port,
+            open_browser=not no_open,
         )
-        if file_list or overlay_list or surface_list:
-            server.build_scene_from_paths(
-                paths=file_list,
-                overlays=overlay_list,
-                surfaces=surface_list,
-                slice_type=slice_type,
-                crosshair_mni=mni if mni is not None else (0.0, 0.0, 0.0),
-            )
-        self._serve_blocking(server, open_browser=not no_open)
+        launcher.launch(web=web)
 
     def compare_cmd(
         self,
@@ -303,10 +301,17 @@ class NVisCLI:
         moving: Annotated[
             Path, typer.Argument(help="Registered/moving overlay volume.")
         ],
+        web: Annotated[
+            bool,
+            typer.Option(
+                "--web",
+                help="Run in web browser mode instead of native Rust GUI.",
+            ),
+        ] = False,
         port: Annotated[int, typer.Option("--port", "-p")] = 8421,
         no_open: Annotated[bool, typer.Option("--no-open")] = False,
     ) -> None:
-        """Launch nVIS comparing fixed reference and moving overlay volumes.
+        """Launch standalone nVIS comparing fixed reference and moving volumes.
 
         Parameters
         ------------
@@ -314,42 +319,27 @@ class NVisCLI:
             Reference volume path.
         moving: Path
             Moving volume path rendered as red 50% opacity overlay.
+        web: bool
+            Force web browser mode instead of native desktop GUI.
         port: int
-            Server port. Defaults to 8421.
+            Server port in web mode. Defaults to 8421.
         no_open: bool
-            Suppress opening browser. Defaults to False.
+            Suppress opening browser in web mode. Defaults to False.
 
         Returns
         --------
             None: NoneType object
-                Starts comparison visualization server.
+                Launches comparison visualization window.
         """
         fixed_p: Path = fixed.resolve()
         moving_p: Path = moving.resolve()
-        server: NVisServer = NVisServer(
-            host="127.0.0.1", port=port, workspace_dir=fixed_p.parent
+        launcher: NVisDesktopLauncher = NVisDesktopLauncher(
+            workspace_dir=fixed_p.parent,
+            compare_pair=(fixed_p, moving_p),
+            port=port,
+            open_browser=not no_open,
         )
-        scene: NiiVueSceneSpec = NiiVueSceneSpec(
-            scene_id=f"scene_{uuid.uuid4().hex[:8]}",
-            title=f"nVIS Compare: {fixed_p.name} vs {moving_p.name}",
-            volumes=[
-                NiiVueLayerSpec(
-                    artifact_uri=str(fixed_p),
-                    name=fixed_p.name,
-                    colormap="gray",
-                    opacity=1.0,
-                ),
-                NiiVueLayerSpec(
-                    artifact_uri=str(moving_p),
-                    name=moving_p.name,
-                    colormap="red",
-                    opacity=0.5,
-                ),
-            ],
-            slice_type="multiplanar",
-        )
-        server.push_scene(scene)
-        self._serve_blocking(server, open_browser=not no_open)
+        launcher.launch(web=web)
 
     def lookup_cmd(
         self,
@@ -375,7 +365,8 @@ class NVisCLI:
         no_neurosynth: Annotated[
             bool,
             typer.Option(
-                "--no-neurosynth", help="Skip Neurosynth and query offline FSL only."
+                "--no-neurosynth",
+                help="Skip Neurosynth and query offline FSL only.",
             ),
         ] = False,
         as_json: Annotated[
@@ -474,9 +465,7 @@ class NVisCLI:
             query=query, atlas_filter=atlas
         )
         if as_json:
-            self.console.print_json(
-                json.dumps([m.to_dict() for m in matches])
-            )
+            self.console.print_json(json.dumps([m.to_dict() for m in matches]))
             return
 
         lines: list[str] = [
@@ -486,7 +475,9 @@ class NVisCLI:
             "| :--- | :--- | :---: |",
         ]
         for m in matches:
-            cog: str = f"[{m.cog_mni[0]:.1f}, {m.cog_mni[1]:.1f}, {m.cog_mni[2]:.1f}]"
+            cog: str = (
+                f"[{m.cog_mni[0]:.1f}, {m.cog_mni[1]:.1f}, {m.cog_mni[2]:.1f}]"
+            )
             lines.append(f"| **{m.atlas_name}** | {m.region_name} | `{cog}` |")
         if not matches:
             lines.append("| *(No matching regions found)* | -- | -- |")

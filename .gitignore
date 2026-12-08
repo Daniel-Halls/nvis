@@ -32,6 +32,11 @@ htmlcov/
 *.db-journal
 .nvis/
 
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+
 # Editors / OS
 .DS_Store
 .vscode/
