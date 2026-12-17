@@ -11,10 +11,8 @@ import os
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
-from nvis.schemas import NiiVueLayerSpec, NiiVueSceneSpec
 from nvis.server import NVisServer
 
 
@@ -27,16 +25,6 @@ class NVisSidecarRunner:
         Default workspace directory for the file explorer.
     files: list[Path] | None
         Primary neuroimaging files to pre-load. Defaults to None.
-    overlays: list[Path] | None
-        Optional overlay files to layer onto the scene. Defaults to None.
-    surfaces: list[Path] | None
-        Optional explicit cortical surface meshes. Defaults to None.
-    compare_pair: tuple[Path, Path] | None
-        Optional (fixed, moving) volume pair for comparison mode.
-    slice_type: str
-        Initial viewer layout mode. Defaults to 'multiplanar'.
-    crosshair_mni: tuple[float, float, float]
-        Initial MNI crosshair coordinates. Defaults to (0.0, 0.0, 0.0).
     port: int
         TCP port (0 for ephemeral auto-assignment). Defaults to 0.
 
@@ -50,11 +38,6 @@ class NVisSidecarRunner:
         self,
         workspace_dir: Path,
         files: list[Path] | None = None,
-        overlays: list[Path] | None = None,
-        surfaces: list[Path] | None = None,
-        compare_pair: tuple[Path, Path] | None = None,
-        slice_type: str = "multiplanar",
-        crosshair_mni: tuple[float, float, float] = (0.0, 0.0, 0.0),
         port: int = 0,
     ) -> None:
         """Initialize sidecar configuration and watchdog primitives.
@@ -65,16 +48,6 @@ class NVisSidecarRunner:
             Workspace directory path.
         files: list[Path] | None
             Primary files to pre-load. Defaults to None.
-        overlays: list[Path] | None
-            Overlay files to pre-load. Defaults to None.
-        surfaces: list[Path] | None
-            Surface meshes to pre-load. Defaults to None.
-        compare_pair: tuple[Path, Path] | None
-            Optional (fixed, moving) pair. Defaults to None.
-        slice_type: str
-            Initial slice mode. Defaults to 'multiplanar'.
-        crosshair_mni: tuple[float, float, float]
-            Initial crosshair MNI coordinates. Defaults to (0.0, 0.0, 0.0).
         port: int
             Bind port (0 for ephemeral). Defaults to 0.
 
@@ -85,11 +58,6 @@ class NVisSidecarRunner:
         """
         self._workspace_dir: Path = workspace_dir.resolve()
         self._files: list[Path] = list(files or [])
-        self._overlays: list[Path] = list(overlays or [])
-        self._surfaces: list[Path] = list(surfaces or [])
-        self._compare_pair: tuple[Path, Path] | None = compare_pair
-        self._slice_type: str = slice_type
-        self._crosshair_mni: tuple[float, float, float] = crosshair_mni
         self._port: int = port
         self._server: NVisServer | None = None
         self._shutdown_event: threading.Event = threading.Event()
@@ -125,39 +93,8 @@ class NVisSidecarRunner:
             None: NoneType object
                 Pushes initial declarative scene when files are provided.
         """
-        if self._compare_pair is not None:
-            fixed_p: Path = self._compare_pair[0].resolve()
-            moving_p: Path = self._compare_pair[1].resolve()
-            comp_scene: NiiVueSceneSpec = NiiVueSceneSpec(
-                scene_id=f"scene_{uuid.uuid4().hex[:8]}",
-                title=f"nVIS Compare: {fixed_p.name} vs {moving_p.name}",
-                volumes=[
-                    NiiVueLayerSpec(
-                        artifact_uri=str(fixed_p),
-                        name=fixed_p.name,
-                        colormap="gray",
-                        opacity=1.0,
-                    ),
-                    NiiVueLayerSpec(
-                        artifact_uri=str(moving_p),
-                        name=moving_p.name,
-                        colormap="red",
-                        opacity=0.5,
-                    ),
-                ],
-                slice_type="multiplanar",
-            )
-            server.push_scene(comp_scene)
-            return
-
-        if self._files or self._overlays or self._surfaces:
-            server.build_scene_from_paths(
-                paths=self._files,
-                overlays=self._overlays,
-                surfaces=self._surfaces,
-                slice_type=self._slice_type,
-                crosshair_mni=self._crosshair_mni,
-            )
+        if self._files:
+            server.build_scene_from_paths(paths=self._files)
 
     def start_background(self) -> str:
         """Start the sidecar HTTP server without blocking.
@@ -327,46 +264,6 @@ def main() -> None:
         help="Primary neuroimaging file(s) to load",
     )
     parser.add_argument(
-        "--overlay",
-        "-o",
-        dest="overlays",
-        action="append",
-        type=Path,
-        default=[],
-        help="Additional overlay file(s) to load",
-    )
-    parser.add_argument(
-        "--surface",
-        "-s",
-        dest="surfaces",
-        action="append",
-        type=Path,
-        default=[],
-        help="Explicit cortical surface mesh file(s)",
-    )
-    parser.add_argument(
-        "--compare",
-        nargs=2,
-        type=Path,
-        default=None,
-        metavar=("FIXED", "MOVING"),
-        help="Reference and moving volumes for registration comparison",
-    )
-    parser.add_argument(
-        "--view",
-        type=str,
-        default="multiplanar",
-        help="Initial slice mode",
-    )
-    parser.add_argument(
-        "--mni",
-        nargs=3,
-        type=float,
-        default=None,
-        metavar=("X", "Y", "Z"),
-        help="Initial MNI crosshair coordinates",
-    )
-    parser.add_argument(
         "--port",
         "-p",
         type=int,
@@ -375,26 +272,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    compare_pair: tuple[Path, Path] | None = (
-        (args.compare[0], args.compare[1])
-        if args.compare is not None and len(args.compare) == 2
-        else None
-    )
-    mni_coords: tuple[float, float, float] = (
-        (float(args.mni[0]), float(args.mni[1]), float(args.mni[2]))
-        if args.mni is not None and len(args.mni) == 3
-        else (0.0, 0.0, 0.0)
-    )
+    workspace: Path = args.workspace
+    if workspace == Path(workspace.anchor):
+        # Launched from the desktop rather than a project folder
+        workspace = Path.home()
 
     runner: NVisSidecarRunner = NVisSidecarRunner(
-        workspace_dir=args.workspace,
-        files=args.files,
-        overlays=args.overlays,
-        surfaces=args.surfaces,
-        compare_pair=compare_pair,
-        slice_type=args.view,
-        crosshair_mni=mni_coords,
-        port=args.port,
+        workspace_dir=workspace, files=args.files, port=args.port
     )
     exit_code: int = runner.run()
     sys.exit(exit_code)

@@ -2,13 +2,13 @@
 
 **nVIS** is a standalone native desktop (Rust + Tauri v2) neuroimaging visualization and anatomical lookup application extracted and expanded from Neuri.
 
-It launches as a native OS window (`nvis` / `nvis-desktop`) powered by a Rust Tauri v2 shell and local loopback engine, providing hardware-accelerated WebGL2 rendering for **NIfTI**, **CIFTI-2**, **GIfTI surfaces**, and **tractography**, plus **PNG** figures, combined with **offline 20-atlas FSL MNI152 lookup**, **Neurosynth functional decoding**, **zero-daemon remote SSH browsing**, **headless QA snapshots**, and an **MCP server** for modern AI harnesses.
+nVIS is a GUI app and nothing else: every feature lives in the window, and there are no command-line tools.
 
 ## Architecture
 
 - **Native Rust Desktop Shell (`src-tauri/`)**: Tauri v2 native window (`nvis-desktop`) with native OS file dialogs (`tauri-plugin-dialog`), instant splash screen (`splash.html`), automatic sidecar lifecycle management, and zero orphan processes on window exit.
-- **Local Engine Sidecar (`src/nvis/sidecar.py`, `src/nvis/server.py`)**: Binds an ephemeral `127.0.0.1` loopback port, streams local/staged volumes with HTTP `206 Partial Content` byte ranges, pairs CIFTI/GIfTI overlays with companion surfaces, and serves the offline 20-atlas SQLite database and Neurosynth decoder.
-- **WebGL2 Workstation UI (`src/nvis/static/`)**: Multi-layer NIfTI/CIFTI/GIfTI/Tractography viewer with 4D scrubbing, live FSL coordinate decoding, reverse anatomical region search with crosshair jumping, header inspector, and built-in themes.
+- **Local Engine Sidecar (`src/nvis/sidecar.py`, `src/nvis/server.py`)**: Started and stopped by the window. Serves files with HTTP byte ranges on `127.0.0.1`, pairs CIFTI/GIfTI overlays with companion surfaces, and answers atlas, Neurosynth, and MCP requests.
+- **WebGL2 UI (`src/nvis/static/`)**: The viewer, file explorer, lookup panels, and PNG viewer.
 
 ## Installation
 
@@ -16,47 +16,24 @@ It launches as a native OS window (`nvis` / `nvis-desktop`) powered by a Rust Ta
 make install
 ```
 
-This syncs Python dependencies with `uv`, installs `nvis`, `nvis-mcp`, and `nvis-sidecar`, compiles the release Rust/Tauri `nvis-desktop` binary, and installs it to `~/.local/bin/nvis-desktop`.
+This builds the desktop app and installs it to `~/.local/bin`.
 
-## Quick Start
+## Using nVIS
 
-```bash
-# Launch the standalone native Rust/Tauri GUI window
-nvis
-# Or launch the native Rust binary directly
-nvis-desktop
+Run `nvis` to open the window, or `nvis FILE...` to open it with files already loaded.
 
-# Open specific NIfTI volumes, overlays, surfaces, or CIFTI files in the native GUI
-nvis view sub-01_T1w.nii.gz --overlay stat_zmap.nii.gz
-nvis view sub-01_L.midthickness.surf.gii --overlay sub-01_myelin.dscalar.nii
-nvis view sub-01_task-rest.dtseries.nii --surface L.inflated.surf.gii --surface R.inflated.surf.gii
+| To do this | In the window |
+| :--- | :--- |
+| Open volumes, surfaces, CIFTI, tracts, or PNGs, locally or over SSH | **Open**, or drag files onto the canvas |
+| Add a stat map or surface overlay | **+ Overlay** |
+| Check registration between two volumes | **Compare**, then Blend, Edges, or Flicker |
+| Save the current view as a PNG | **Save Image** (goes to Downloads) |
+| Find what is at an MNI coordinate | **What's This?** tab. Untick *Neurosynth (online)* to stay offline |
+| Find the coordinates of a region | **Region Search** tab, which also lists the atlases |
+| Read NIfTI, CIFTI, GIfTI, or PNG headers | **Header** tab |
+| Connect an AI assistant (MCP) | **AI** tab |
 
-# Open PNG figures (QC reports, plots); arrow keys step between them, scroll, pinch or +/- zooms
-nvis view sub-01_qc.png sub-02_qc.png
-
-# Compare registration between two volumes (gray reference + red overlay)
-nvis compare fixed_T1w.nii.gz moving_T1w.nii.gz
-
-# Optional browser mode fallback (if running headless or over port forwarding)
-nvis --web
-
-# Offline FSL 20-atlas + Neurosynth MNI coordinate lookup
-nvis lookup -- -24 -2 -20
-
-# Reverse anatomical lookup (region -> MNI center of gravity)
-nvis search "Amygdala"
-nvis atlases
-
-# Inspect NIfTI-1/2, CIFTI-2, or GIfTI header metadata
-nvis inspect sub-01_bold.nii.gz
-
-# Generate headless PNG QA snapshot (or registration contour overlay)
-nvis qa sub-01_T1w.nii.gz
-nvis qa fixed_T1w.nii.gz --moving registered_T1w.nii.gz
-
-# Run MCP stdio server for modern LLM harnesses
-nvis mcp
-```
+In the PNG viewer, scroll, pinch, or press `+`/`-` to zoom, `0` to fit, and use the arrow keys to step between images.
 
 ## Development & Testing
 

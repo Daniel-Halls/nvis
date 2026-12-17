@@ -1,27 +1,29 @@
-"""Model Context Protocol (MCP) stdio server for nVIS.
+"""Model Context Protocol (MCP) tools served by the running nVIS app.
 
 Exposes offline 20-atlas FSL MNI152 coordinate decoding, reverse brain region
-search, Neurosynth functional lookup, NIfTI/CIFTI/GIfTI header inspection, and
-live nVIS viewer scene synchronization over MCP JSON-RPC 2.0 stdio transport.
+search, Neurosynth functional lookup, file header inspection, and control of the
+open viewer. The app's HTTP server answers MCP messages at ``/mcp``.
 """
 
 import json
-import sys
-import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nvis.fsl_atlas import FSLAtlasClient, FSLCoordinateResult
 from nvis.header_inspector import NeuroHeaderInspector
 from nvis.neurosynth import query_neurosynth_coordinates
-from nvis.server import NVisServer
+
+if TYPE_CHECKING:
+    from nvis.server import NVisServer
 
 
 class NVisMCPServer:
-    """Stdio JSON-RPC 2.0 MCP server exposing nVIS lookup and viewer tools.
+    """MCP JSON-RPC 2.0 request handler for nVIS lookup and viewer tools.
 
     Parameters
     ------------
+    viewer: NVisServer
+        Running app server whose scene and selection the tools act on.
     db_path: Path | None
         Optional explicit path to fsl_atlases.db. Defaults to auto-discovery.
 
@@ -31,15 +33,23 @@ class NVisMCPServer:
             Constructed MCP server instance.
     """
 
-    PROTOCOL_VERSION: str = "2024-11-05"
+    PROTOCOL_VERSIONS: tuple[str, ...] = (
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+    )
     SERVER_NAME: str = "nvis"
     SERVER_VERSION: str = "0.1.0"
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self, viewer: "NVisServer", db_path: Path | None = None
+    ) -> None:
         """Initialize MCP server with atlas client and header inspector.
 
         Parameters
         ------------
+        viewer: NVisServer
+            Running app server the viewer tools act on.
         db_path: Path | None
             Optional override path to fsl_atlases.db. Defaults to None.
 
@@ -48,6 +58,7 @@ class NVisMCPServer:
             None: NoneType object
                 Initializes internal clients.
         """
+        self._viewer: NVisServer = viewer
         self._atlas_client: FSLAtlasClient = FSLAtlasClient(db_path=db_path)
         self._inspector: NeuroHeaderInspector = NeuroHeaderInspector()
 
@@ -158,8 +169,8 @@ class NVisMCPServer:
             {
                 "name": "push_viewer_scene",
                 "description": (
-                    "Push NIfTI, CIFTI, GIfTI, tractography, or PNG files to a "
-                    "running nVIS WebGL2 viewer instance."
+                    "Push NIfTI, CIFTI, GIfTI, tractography, or PNG files to "
+                    "the open nVIS window."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -192,11 +203,6 @@ class NVisMCPServer:
                             "items": {"type": "number"},
                             "description": "Optional [x, y, z] MNI crosshair",
                         },
-                        "viewer_url": {
-                            "type": "string",
-                            "default": "http://127.0.0.1:8421",
-                            "description": "Running nVIS server base URL",
-                        },
                     },
                     "required": ["files"],
                 },
@@ -205,18 +211,9 @@ class NVisMCPServer:
                 "name": "get_viewer_selection",
                 "description": (
                     "Read the most recently clicked 3D MNI coordinate "
-                    "selection from a running nVIS viewer."
+                    "selection from the open nVIS window."
                 ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "viewer_url": {
-                            "type": "string",
-                            "default": "http://127.0.0.1:8421",
-                            "description": "Running nVIS server base URL",
-                        }
-                    },
-                },
+                "inputSchema": {"type": "object", "properties": {}},
             },
         ]
         return tools
@@ -250,7 +247,7 @@ class NVisMCPServer:
         if tool_name == "push_viewer_scene":
             return self._tool_push_scene(arguments)
         if tool_name == "get_viewer_selection":
-            return self._tool_get_selection(arguments)
+            return self._viewer.latest_selection or {}
         raise ValueError(f"Unknown nVIS MCP tool: '{tool_name}'")
 
     def _tool_query_mni(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -312,12 +309,12 @@ class NVisMCPServer:
         return [m.to_dict() for m in matches]
 
     def _tool_push_scene(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Build a scene manifest and POST it to a running nVIS viewer.
+        """Show files in the open nVIS window.
 
         Parameters
         ------------
         arguments: dict[str, Any]
-            Files, overlays, surfaces, slice_type, crosshair, and viewer_url.
+            Files, overlays, surfaces, slice_type, and crosshair.
 
         Returns
         --------
@@ -327,61 +324,22 @@ class NVisMCPServer:
         files: list[str] = [str(f) for f in arguments.get("files", [])]
         overlays: list[str] = [str(f) for f in arguments.get("overlays", [])]
         surfaces: list[str] = [str(f) for f in arguments.get("surfaces", [])]
-        slice_type: str = str(arguments.get("slice_type", "multiplanar"))
+        for item in (*files, *overlays, *surfaces):
+            if not Path(item).is_file():
+                raise FileNotFoundError(f"File not found: {item}")
         raw_mni = arguments.get("crosshair_mni", [0.0, 0.0, 0.0])
-        mni_tuple: tuple[float, float, float] = (
-            float(raw_mni[0]),
-            float(raw_mni[1]),
-            float(raw_mni[2]),
-        )
-        viewer_url: str = str(
-            arguments.get("viewer_url", "http://127.0.0.1:8421")
-        ).rstrip("/")
-
-        builder: NVisServer = NVisServer()
-        scene = builder.build_scene_from_paths(
+        scene = self._viewer.build_scene_from_paths(
             paths=files,
             overlays=overlays,
             surfaces=surfaces,
-            slice_type=slice_type,
-            crosshair_mni=mni_tuple,
+            slice_type=str(arguments.get("slice_type", "multiplanar")),
+            crosshair_mni=(
+                float(raw_mni[0]),
+                float(raw_mni[1]),
+                float(raw_mni[2]),
+            ),
         )
-        post_bytes: bytes = json.dumps(scene.model_dump()).encode("utf-8")
-        req = urllib.request.Request(
-            f"{viewer_url}/api/scene",
-            data=post_bytes,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=5.0) as resp:
-            resp_data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-        return {
-            "viewer_url": viewer_url,
-            "response": resp_data,
-            "scene": scene.model_dump(),
-        }
-
-    def _tool_get_selection(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Fetch latest clicked coordinate selection from a running nVIS viewer.
-
-        Parameters
-        ------------
-        arguments: dict[str, Any]
-            Optional viewer_url override.
-
-        Returns
-        --------
-            dict[str, Any]: dictionary object
-                Latest selection payload from /api/scene/selection.
-        """
-        viewer_url: str = str(
-            arguments.get("viewer_url", "http://127.0.0.1:8421")
-        ).rstrip("/")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"{viewer_url}/api/scene/selection", timeout=5.0) as resp:
-            data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-        return data
+        return {"status": "ok", "scene": scene.model_dump()}
 
     def handle_request(
         self, request_dict: dict[str, Any]
@@ -402,15 +360,20 @@ class NVisMCPServer:
         method: str = str(request_dict.get("method", ""))
         params: dict[str, Any] = request_dict.get("params", {})
 
-        if method in ("notifications/initialized", "initialized"):
+        if "id" not in request_dict:
             return None
 
         if method == "initialize":
+            requested: str = str(params.get("protocolVersion", ""))
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": self.PROTOCOL_VERSION,
+                    "protocolVersion": (
+                        requested
+                        if requested in self.PROTOCOL_VERSIONS
+                        else self.PROTOCOL_VERSIONS[0]
+                    ),
                     "capabilities": {"tools": {}},
                     "serverInfo": {
                         "name": self.SERVER_NAME,
@@ -465,55 +428,5 @@ class NVisMCPServer:
             },
         }
 
-    def run(self) -> None:
-        """Run blocking stdio JSON-RPC 2.0 loop until stdin EOF.
 
-        Parameters
-        ------------
-        None
-
-        Returns
-        --------
-            None: NoneType object
-                Reads requests from stdin and writes responses to stdout.
-        """
-        for line in sys.stdin:
-            stripped: str = line.strip()
-            if not stripped:
-                continue
-            try:
-                req: dict[str, Any] = json.loads(stripped)
-                resp: dict[str, Any] | None = self.handle_request(req)
-                if resp is not None:
-                    sys.stdout.write(json.dumps(resp) + "\n")
-                    sys.stdout.flush()
-            except Exception as exc:
-                err_payload: dict[str, Any] = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {
-                        "code": -32700,
-                        "message": f"Parse error: {exc}",
-                    },
-                }
-                sys.stdout.write(json.dumps(err_payload) + "\n")
-                sys.stdout.flush()
-
-
-def main() -> None:
-    """Entrypoint for the nvis-mcp stdio server executable.
-
-    Parameters
-    ------------
-    None
-
-    Returns
-    --------
-        None: NoneType object
-            Runs the MCP stdio loop.
-    """
-    server: NVisMCPServer = NVisMCPServer()
-    server.run()
-
-
-__all__: list[str] = ["NVisMCPServer", "main"]
+__all__: list[str] = ["NVisMCPServer"]

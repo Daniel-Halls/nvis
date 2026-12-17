@@ -4,6 +4,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+/// First port the engine tries. Keeping it stable gives AI assistants a fixed
+/// address; the engine moves to the next free port if it is taken.
+const ENGINE_PORT: &str = "8421";
+
 /// Resolve the sidecar executable command for both frozen bundles and editable installs.
 fn build_sidecar_command() -> Command {
     // 1. Check for a frozen sidecar binary co-located next to the desktop executable
@@ -16,7 +20,7 @@ fn build_sidecar_command() -> Command {
             };
             if frozen_bin.is_file() {
                 let mut cmd = Command::new(frozen_bin);
-                cmd.args(["--port", "0"]);
+                cmd.args(["--port", ENGINE_PORT]);
                 return cmd;
             }
         }
@@ -30,7 +34,7 @@ fn build_sidecar_command() -> Command {
             .join("nvis-sidecar");
         if local_sidecar.is_file() {
             let mut cmd = Command::new(local_sidecar);
-            cmd.args(["--port", "0"]);
+            cmd.args(["--port", ENGINE_PORT]);
             return cmd;
         }
     }
@@ -40,7 +44,7 @@ fn build_sidecar_command() -> Command {
         let venv_python = cwd.join(".venv").join("bin").join("python");
         if venv_python.is_file() {
             let mut cmd = Command::new(venv_python);
-            cmd.args(["-m", "nvis.sidecar", "--port", "0"]);
+            cmd.args(["-m", "nvis.sidecar", "--port", ENGINE_PORT]);
             return cmd;
         }
     }
@@ -53,7 +57,7 @@ fn build_sidecar_command() -> Command {
         .unwrap_or_else(|| PathBuf::from("uv"));
 
     let mut cmd = Command::new(uv_bin);
-    cmd.args(["run", "python", "-m", "nvis.sidecar", "--port", "0"]);
+    cmd.args(["run", "python", "-m", "nvis.sidecar", "--port", ENGINE_PORT]);
     cmd
 }
 
@@ -68,7 +72,7 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let mut command = build_sidecar_command();
 
-            // Forward CLI arguments (e.g. --workspace, --file, --overlay, --surface, --view, --mni)
+            // Forward CLI arguments (--workspace, --file)
             let args: Vec<String> = std::env::args().skip(1).collect();
             if !args.is_empty() {
                 command.args(&args);

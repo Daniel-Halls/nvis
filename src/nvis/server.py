@@ -15,6 +15,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from nvis.file_explorer import LocalFileExplorer
 from nvis.fsl_atlas import FSLAtlasClient, query_fsl_coordinates
 from nvis.header_inspector import NeuroHeaderInspector
+from nvis.mcp_server import NVisMCPServer
 from nvis.neurosynth import query_neurosynth_coordinates
 from nvis.schemas import (
     NeuroHeaderInfo,
@@ -89,6 +91,8 @@ class NVisHTTPServer(ThreadingMixIn, HTTPServer):
     restrict_to_allowed_roots: bool = False
     allowed_roots: list[Path] = []
     atlas_db_path: Path | None = None
+    mcp: NVisMCPServer | None = None
+    snapshot_dir: Path | None = None
 
 
 class NVisBridgeHandler(BaseHTTPRequestHandler):
@@ -194,6 +198,8 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             self._serve_fsl_search(q_val, atlas_val if atlas_val else None)
         elif path == "/api/fsl-atlas/list":
             self._serve_fsl_atlas_list()
+        elif path == "/mcp":
+            self.send_error(405, "MCP requests must use POST")
         else:
             self.send_error(404, "Not Found")
 
@@ -218,6 +224,11 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             self._handle_open_dialog()
         elif parsed_url.path == "/api/fs/open":
             self._handle_fs_open()
+        elif parsed_url.path == "/api/snapshot":
+            name_list = parse_qs(parsed_url.query).get("name", [])
+            self._handle_snapshot(name_list[0] if name_list else "view")
+        elif parsed_url.path == "/mcp":
+            self._handle_mcp()
         else:
             self.send_error(404, "Not Found")
 
@@ -291,6 +302,102 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         ):
             return origin_hdr
         return "http://127.0.0.1"
+
+    def _is_local_request(self) -> bool:
+        """Check that a request was addressed to, and sent by, this machine.
+
+        Guards endpoints that act on the user's behalf against web pages, which
+        can reach loopback ports through the browser or DNS rebinding.
+
+        Parameters
+        ------------
+        None
+
+        Returns
+        --------
+            bool: boolean object
+                True if Host is loopback and any Origin is loopback too.
+        """
+        host_name: str = self.headers.get("Host", "").rsplit(":", 1)[0]
+        origin_hdr: str | None = self.headers.get("Origin")
+        return host_name in ("localhost", "127.0.0.1") and (
+            origin_hdr is None or origin_hdr == self._get_cors_origin()
+        )
+
+    def _handle_mcp(self) -> None:
+        """Answer one MCP JSON-RPC message over the streamable HTTP transport.
+
+        Parameters
+        ------------
+        None
+
+        Returns
+        --------
+            None: NoneType object
+                Sends a JSON-RPC response, or 202 for notifications.
+        """
+        if not self._is_local_request() or self.server.mcp is None:
+            self.send_error(403, "MCP is only available to local clients")
+            return
+        try:
+            content_len: int = int(self.headers.get("Content-Length", 0))
+            message: Any = json.loads(self.rfile.read(content_len))
+            if not isinstance(message, dict):
+                raise ValueError("expected a single JSON-RPC object")
+        except ValueError as err:
+            self._send_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {err}"},
+                },
+                status_code=400,
+            )
+            return
+
+        response: dict[str, Any] | None = self.server.mcp.handle_request(message)
+        if response is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._send_json(response)
+
+    def _handle_snapshot(self, name: str) -> None:
+        """Save a PNG of the current view, posted by the app, to Downloads.
+
+        Parameters
+        ------------
+        name: str
+            Descriptive name used to build the filename.
+
+        Returns
+        --------
+            None: NoneType object
+                Sends JSON with the saved file path.
+        """
+        if not self._is_local_request():
+            self.send_error(403, "Snapshots can only be saved by the app")
+            return
+        content_len: int = int(self.headers.get("Content-Length", 0))
+        png_bytes: bytes = self.rfile.read(content_len)
+        if not png_bytes.startswith(NeuroHeaderInspector.PNG_SIGNATURE):
+            self.send_error(400, "Snapshot is not a PNG image")
+            return
+
+        downloads: Path = Path.home() / "Downloads"
+        out_dir: Path = self.server.snapshot_dir or (
+            downloads if downloads.is_dir() else Path.home()
+        )
+        stem: str = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "view"
+        stamp: str = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+        out_path: Path = out_dir / f"nvis_{stem[:120]}_{stamp}.png"
+        try:
+            out_path.write_bytes(png_bytes)
+        except OSError as err:
+            self.send_error(500, f"Could not save image: {err.strerror}")
+            return
+        self._send_json({"status": "ok", "path": str(out_path)})
 
     def _send_json(self, payload: Any, status_code: int = 200) -> None:
         """Serialize a Python object as JSON and write HTTP response.
@@ -796,12 +903,14 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
                 Sends JSON response with selection outcome and scene metadata.
         """
         mode: str = "replace"
+        reference: dict[str, str] | None = None
         try:
             content_len: int = int(self.headers.get("Content-Length", 0))
             if content_len > 0:
                 body: bytes = self.rfile.read(content_len)
                 req_data: dict[str, Any] = json.loads(body.decode("utf-8"))
                 mode = str(req_data.get("mode", "replace"))
+                reference = req_data.get("reference")
         except Exception:
             mode = "replace"
 
@@ -810,12 +919,17 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         status: str = outcome.get("status", "canceled")
         if status == "ok":
             selected_path: str = outcome["path"]
-            resp_data: dict[str, Any] = self._build_open_response(
-                local_path=Path(selected_path).resolve(),
-                host="localhost",
-                display_name=Path(selected_path).name,
-                mode=mode,
-            )
+            try:
+                resp_data: dict[str, Any] = self._build_open_response(
+                    local_path=Path(selected_path).resolve(),
+                    host="localhost",
+                    display_name=Path(selected_path).name,
+                    mode=mode,
+                    reference=reference,
+                )
+            except ValueError as err:
+                self.send_error(400, str(err))
+                return
             self._send_json(resp_data)
             return
         self._send_json(outcome)
@@ -840,6 +954,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             req_host: str = (payload.get("host") or "localhost").strip()
             mode: str = str(payload.get("mode") or "replace").strip().lower()
             surface_path_str: str | None = payload.get("surface_path")
+            reference: dict[str, str] | None = payload.get("reference")
 
             if req_host in ("localhost", "127.0.0.1"):
                 target_path: Path = Path(target_path_str).resolve()
@@ -860,6 +975,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
                         if surface_path_str
                         else None
                     ),
+                    reference=reference,
                 )
             else:
                 explorer: LocalFileExplorer = self._make_explorer()
@@ -881,6 +997,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
                     display_name=display_name,
                     mode=mode,
                     remote_path=target_path_str,
+                    reference=reference,
                 )
 
             self._send_json(resp_data)
@@ -895,6 +1012,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         mode: str = "replace",
         surface_path: Path | None = None,
         remote_path: str | None = None,
+        reference: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Construct scene update and metadata payload for an opened asset.
 
@@ -907,12 +1025,14 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         display_name: str
             Human-readable display filename.
         mode: str
-            'replace' to create a fresh scene or 'overlay' to layer onto active.
-            Defaults to 'replace'.
+            'replace' to create a fresh scene, 'overlay' to layer onto active, or
+            'compare' to overlay onto reference. Defaults to 'replace'.
         surface_path: Path | None
             Optional explicit cortical surface mesh for CIFTI/GIfTI overlays.
         remote_path: str | None
             Original remote path when staged over SSH.
+        reference: dict[str, str] | None
+            Reference volume ('artifact_uri', 'name') for 'compare' mode.
 
         Returns
         --------
@@ -934,14 +1054,20 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
                     str(p) for p in explorer.find_companion_surfaces(local_path)
                 ]
 
-        scene: NiiVueSceneSpec = self._create_or_update_scene(
-            file_path=local_path,
-            asset_kind=asset_kind,
-            host=host,
-            display_name=display_name,
-            mode=mode,
-            companion_surfaces=companion_surfaces,
-        )
+        scene: NiiVueSceneSpec
+        if mode == "compare":
+            scene = self._create_compare_scene(
+                local_path, asset_kind, display_name, reference
+            )
+        else:
+            scene = self._create_or_update_scene(
+                file_path=local_path,
+                asset_kind=asset_kind,
+                host=host,
+                display_name=display_name,
+                mode=mode,
+                companion_surfaces=companion_surfaces,
+            )
         self.server.active_scene = scene
 
         resp: dict[str, Any] = {
@@ -958,6 +1084,52 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         if remote_path is not None:
             resp["remote_path"] = remote_path
         return resp
+
+    def _create_compare_scene(
+        self,
+        moving_path: Path,
+        asset_kind: str,
+        display_name: str,
+        reference: dict[str, str] | None,
+    ) -> NiiVueSceneSpec:
+        """Overlay a moving volume in red on a grey reference volume.
+
+        Parameters
+        ------------
+        moving_path: Path
+            Resolved local path of the moving volume.
+        asset_kind: str
+            Asset kind of the moving file.
+        display_name: str
+            Display filename of the moving volume.
+        reference: dict[str, str] | None
+            Reference volume with 'artifact_uri' and 'name'.
+
+        Returns
+        --------
+            NiiVueSceneSpec: NiiVueSceneSpec instance
+                Two-volume comparison scene.
+        """
+        if not reference or not reference.get("artifact_uri"):
+            raise ValueError("Open a reference volume before comparing")
+        if asset_kind != "volume":
+            raise ValueError(f"{display_name} is not a volume")
+        ref_uri: str = reference["artifact_uri"]
+        ref_name: str = reference.get("name") or Path(ref_uri).name
+        scene: NiiVueSceneSpec = NiiVueSceneSpec(
+            scene_id=f"scene_{uuid.uuid4().hex[:8]}",
+            title=f"nVIS Compare: {ref_name} vs {display_name}",
+            volumes=[
+                NiiVueLayerSpec(artifact_uri=ref_uri, name=ref_name),
+                NiiVueLayerSpec(
+                    artifact_uri=str(moving_path),
+                    name=display_name,
+                    colormap="red",
+                    opacity=0.5,
+                ),
+            ],
+        )
+        return scene
 
     def _create_or_update_scene(
         self,
@@ -1322,6 +1494,7 @@ class NVisServer:
         server.active_scene = self._active_scene
         server.workspace_dir = self._workspace_dir
         server.atlas_db_path = self._atlas_db_path
+        server.mcp = NVisMCPServer(viewer=self, db_path=self._atlas_db_path)
         self._server = server
         self._port = int(server.server_address[1])
         self._is_running = True

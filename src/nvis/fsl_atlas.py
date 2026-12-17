@@ -144,40 +144,6 @@ class FSLCoordinateResult:
         )
         return summary_str
 
-    def format_markdown(self) -> str:
-        """Format anatomical lookup results as a readable Markdown table.
-
-        Parameters
-        ------------
-        None
-
-        Returns
-        --------
-            str: string object
-                Markdown formatted summary table.
-        """
-        lines: list[str] = [
-            f"### FSL Anatomy (MNI: [{self.x:.1f}, {self.y:.1f}, {self.z:.1f}])",
-            "*Source: Offline FSL Atlases (20 Human MNI152 parcellations)*\n",
-            "| Atlas | Anatomical Region / Tract | Probability | Type |",
-            "| :--- | :--- | :---: | :---: |",
-        ]
-        for hit in self.hits:
-            prob_str: str = (
-                f"`{hit.probability:.0f}%`"
-                if hit.atlas_type == "Probabilistic"
-                else "Discrete"
-            )
-            lines.append(
-                f"| **{hit.atlas_name}** | {hit.region_name} | "
-                f"{prob_str} | {hit.atlas_type} |"
-            )
-        if not self.hits:
-            lines.append("| *(No matching FSL atlas region found)* | -- | -- | -- |")
-
-        md_text: str = "\n".join(lines)
-        return md_text
-
 
 @dataclass(frozen=True)
 class FSLRegionSearchResult:

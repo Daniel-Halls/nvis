@@ -107,37 +107,6 @@ class NeurosynthResult:
         }
         return payload
 
-    def format_markdown(self) -> str:
-        """Format association results as a readable Markdown table.
-
-        Parameters
-        ------------
-        None
-
-        Returns
-        --------
-            str: string object
-                Markdown formatted summary table.
-        """
-        lines: list[str] = [
-            f"### What's This? (MNI: [{self.x:.1f}, {self.y:.1f}, {self.z:.1f}])",
-            (
-                f"*Source: Neurosynth meta-analysis "
-                f"({self.source}, radius {self.radius_mm}mm)*\n"
-            ),
-            "| Term / Feature | Z-Score | P(Term|Act) | Coactivation |",
-            "| :--- | :---: | :---: | :---: |",
-        ]
-        for assoc in self.associations:
-            lines.append(
-                f"| **{assoc.term}** | `{assoc.z_score:.2f}` | "
-                f"`{assoc.posterior_prob:.2f}` | `{assoc.meta_analytic:.2f}` |"
-            )
-        if not self.associations:
-            lines.append("| *(No significant associations found)* | -- | -- | -- |")
-        md_text: str = "\n".join(lines)
-        return md_text
-
 
 class NeurosynthClient:
     """Client for querying Neurosynth location compare API and local landmarks.

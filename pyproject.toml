@@ -31,8 +31,6 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.7.0",
-    "typer>=0.12.0",
-    "rich>=13.7.0",
 ]
 
 [project.optional-dependencies]
@@ -54,8 +52,7 @@ dev = [
 ]
 
 [project.scripts]
-nvis = "nvis.cli:app"
-nvis-mcp = "nvis.mcp_server:main"
+nvis = "nvis.launcher:main"
 nvis-sidecar = "nvis.sidecar:main"
 
 [tool.hatch.build.targets.wheel]

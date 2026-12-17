@@ -94,6 +94,12 @@ let loadedHeaders = [];
 let loadedMeshesMeta = [];
 let loadedImages = [];
 let activeImageIdx = -1;
+let referenceVolume = null;
+let compareMode = "blend";
+let comparedVolume = null;
+let flickerTimer = null;
+let toastTimer = null;
+let latestSearchResults = [];
 const imageView = { x: 0, y: 0, scale: 1, fitted: true };
 let play4DTimer = null;
 let current4DFrame = 0;
@@ -184,6 +190,7 @@ async function initNiiVue() {
   setViewMode("multi");
   setupDragAndDrop();
   setupImageViewer();
+  renderAssistantPane();
 
   await Promise.allSettled([
     loadAvailableHosts(),
@@ -382,19 +389,139 @@ function toggleColorbar() {
   if (btn) btn.classList.toggle("active", isColorbarVisible);
 }
 
-function saveScreenshot() {
-  if (!nv) return;
-  if (typeof nv.saveScene === "function") {
-    nv.saveScene("nvis_snapshot.png");
+async function saveViewImage() {
+  const hasLayers = nv && ((nv.volumes || []).length > 0 || (nv.meshes || []).length > 0);
+  if (activeImageIdx >= 0 || !hasLayers) {
+    showToast(activeImageIdx >= 0 ? "This is already a PNG file" : "Open a file first");
     return;
   }
   const canvas = document.getElementById("gl");
-  if (canvas && typeof canvas.toDataURL === "function") {
-    const a = document.createElement("a");
-    a.href = canvas.toDataURL("image/png");
-    a.download = "nvis_snapshot.png";
-    a.click();
+  const first = (nv.volumes || [])[0] || nv.meshes[0];
+  const title = [first.name, compareMode === "blend" ? "" : compareMode].filter(Boolean).join("_");
+  try {
+    // Draw and capture in one task: WebGL clears its buffer once it is presented
+    nv.drawScene();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    const res = await fetch(`/api/snapshot?name=${encodeURIComponent(title)}`, { method: "POST", body: blob });
+    if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
+    showToast(`Saved ${(await res.json()).path}`);
+  } catch (err) {
+    showToast(`Could not save image: ${err.message || err}`);
   }
+}
+
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  if (!toast) return;
+  toast.textContent = message;
+  toast.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.style.display = "none"; }, 5000);
+}
+
+// ---------------------------------------------------------------------------
+// Compare Two Volumes
+// ---------------------------------------------------------------------------
+function startCompare() {
+  if (referenceVolume) {
+    openFileExplorerModal("compare");
+    return;
+  }
+  openFileExplorerModal("replace");
+  showExplorerError("Open the reference volume first, then press Compare again to choose the second one.");
+}
+
+function setCompareMode(mode) {
+  if (!nv || !nv.volumes || nv.volumes.length < 2) return;
+  restoreComparedVolume();
+  const vol = nv.volumes[nv.volumes.length - 1];
+  if (mode === "edges" && (vol.hdr.datatypeCode === 128 || vol.hdr.datatypeCode === 2304)) {
+    showToast("Edges need a greyscale volume");
+    mode = "blend";
+  }
+  compareMode = mode;
+
+  if (mode !== "blend") {
+    const { img, cal_min, cal_max, opacity, colormap } = vol;
+    const { datatypeCode, scl_slope, scl_inter } = vol.hdr;
+    comparedVolume = {
+      vol,
+      props: { img, cal_min, cal_max, opacity, colormap },
+      hdr: { datatypeCode, scl_slope, scl_inter }
+    };
+    vol.opacity = 1;
+  }
+  if (mode === "edges") {
+    const { edges, threshold } = computeEdges(vol);
+    vol.img = edges;
+    Object.assign(vol.hdr, { datatypeCode: 16, scl_slope: 1, scl_inter: 0 });
+    vol.cal_min = threshold;
+    vol.cal_max = threshold * 1.01;
+  } else if (mode === "flicker") {
+    // Alternating grey with grey makes movement, not colour, stand out
+    if (vol.colormap === "red") vol.colormap = "gray";
+    let visible = true;
+    flickerTimer = setInterval(() => {
+      visible = !visible;
+      vol.opacity = visible ? 1 : 0;
+      nv.updateGLVolume();
+    }, 600);
+  }
+  nv.updateGLVolume();
+  updateLayerUI();
+}
+
+function computeEdges(vol) {
+  // Gradient magnitude per mm on the volume's own grid, for the current frame
+  const [, nx, ny, nz] = vol.hdr.dims;
+  const [, dx, dy, dz] = vol.hdr.pixDims.map((d) => Math.abs(d) || 1);
+  const nxy = nx * ny;
+  const count = nxy * nz;
+  const offset = (vol.frame4D || 0) * count;
+  const src = vol.img;
+  const edges = new Float32Array(src.length);
+  for (let z = 1; z < nz - 1; z++) {
+    for (let y = 1; y < ny - 1; y++) {
+      for (let x = 1, i = offset + z * nxy + y * nx + 1; x < nx - 1; x++, i++) {
+        edges[i] = Math.hypot(
+          (src[i + 1] - src[i - 1]) / dx,
+          (src[i + nx] - src[i - nx]) / dy,
+          (src[i + nxy] - src[i - nxy]) / dz
+        );
+      }
+    }
+  }
+  // Keep the strongest 15% of non-flat voxels, estimated from a sample
+  const step = Math.max(1, Math.floor(count / 200000));
+  const sample = [];
+  for (let i = offset; i < offset + count; i += step) {
+    if (edges[i] > 0) sample.push(edges[i]);
+  }
+  sample.sort((a, b) => a - b);
+  return { edges, threshold: sample[Math.floor(sample.length * 0.85)] || 1 };
+}
+
+function restoreComparedVolume() {
+  clearInterval(flickerTimer);
+  flickerTimer = null;
+  compareMode = "blend";
+  if (!comparedVolume) return;
+  const { vol, props, hdr } = comparedVolume;
+  comparedVolume = null;
+  Object.assign(vol, props);
+  Object.assign(vol.hdr, hdr);
+  if (nv.volumes.includes(vol)) nv.updateGLVolume();
+}
+
+function updateComparePanel() {
+  const count = (nv && nv.volumes) ? nv.volumes.length : 0;
+  if (count < 2) restoreComparedVolume();
+  const section = document.getElementById("compare-section");
+  if (section) section.style.display = count < 2 ? "none" : "flex";
+  ["blend", "edges", "flicker"].forEach((mode) => {
+    const btn = document.getElementById(`btn-compare-${mode}`);
+    if (btn) btn.classList.toggle("active", mode === compareMode);
+  });
 }
 
 function onCrosshairWidthChange(val) {
@@ -453,7 +580,7 @@ function toggleSidebar(side) {
 }
 
 function switchRightTab(tabName) {
-  ["lookup", "search", "header"].forEach((t) => {
+  ["lookup", "search", "header", "assistant"].forEach((t) => {
     const btn = document.getElementById(`rtab-${t}`);
     const pane = document.getElementById(`pane-${t}`);
     if (btn) btn.classList.toggle("active", t === tabName);
@@ -554,6 +681,8 @@ async function loadEntriesIntoNiiVue(entries, mode = "replace") {
       volumeItems.push(item);
     }
   });
+
+  restoreComparedVolume();
 
   // 0. Show 2D images; an image-only scene replaces whatever was on the canvas
   if (mode === "overlay") {
@@ -692,6 +821,7 @@ async function clearScene() {
   if (!nv) return;
   await clearCanvasLayers();
   setImages([]);
+  referenceVolume = null;
   loadedHeaders = [];
   suppressedBackendSceneId = lastBackendSceneId;
   currentSceneId = "cleared_" + Date.now();
@@ -896,6 +1026,7 @@ async function loadDemoVolume() {
     }], "replace");
     suppressedBackendSceneId = lastBackendSceneId;
     currentSceneId = "demo_mni152";
+    referenceVolume = { artifact_uri: nv.volumes[0].url, name: "mni152.nii.gz" };
     setElementText("scene-title", "nVIS: MNI152 Standard Template");
     setViewMode("multi");
   } catch (err) {
@@ -928,6 +1059,7 @@ async function loadDemoSurface() {
     await loadEntriesIntoNiiVue([demoMesh], "replace");
     suppressedBackendSceneId = lastBackendSceneId;
     currentSceneId = "demo_surface";
+    referenceVolume = null;
     setElementText("scene-title", "nVIS: ICBM152 Cortical Surface + Motor Overlay");
     setViewMode("render3d");
   } catch (err) {
@@ -946,6 +1078,7 @@ function updateLayerUI() {
   const meshes = (nv && nv.meshes) ? nv.meshes : [];
   const totalLayers = vols.length + meshes.length + loadedImages.length;
   setElementText("hud-layers", totalLayers);
+  updateComparePanel();
 
   if (totalLayers === 0) {
     container.innerHTML = `
@@ -1258,6 +1391,8 @@ async function pollScene() {
 async function applySceneSpec(scene) {
   setElementText("scene-title", scene.title || "nVIS Scene");
   loadedHeaders = [];
+  const firstVolume = (scene.volumes || [])[0];
+  referenceVolume = firstVolume ? { artifact_uri: firstVolume.artifact_uri, name: firstVolume.name } : null;
 
   const entries = [];
   const headerUris = [];
@@ -1353,15 +1488,27 @@ async function loadAtlasCatalog() {
     const resp = await fetch("/api/fsl-atlas/list");
     if (!resp.ok) return;
     const data = await resp.json();
-    const sel = document.getElementById("atlas-filter-select");
-    if (!sel) return;
-    sel.innerHTML = `<option value="">All ${data.count || 20} Atlases</option>`;
-    (data.atlases || []).forEach((a) => {
-      const opt = document.createElement("option");
-      opt.value = a.atlas_key;
-      opt.textContent = a.short_name || a.atlas_key;
-      sel.appendChild(opt);
+    const atlases = data.atlases || [];
+    ["atlas-filter-select", "search-atlas-select"].forEach((id) => {
+      const sel = document.getElementById(id);
+      if (!sel) return;
+      sel.innerHTML = `<option value="">All ${data.count || 20} Atlases</option>`;
+      atlases.forEach((a) => {
+        const opt = document.createElement("option");
+        opt.value = a.atlas_key;
+        opt.textContent = a.short_name || a.atlas_key;
+        sel.appendChild(opt);
+      });
     });
+    const tbody = document.getElementById("atlas-catalog-body");
+    if (tbody) {
+      tbody.innerHTML = atlases.map((a) => `
+        <tr>
+          <td>${escapeHtml(a.full_name)}</td>
+          <td>${escapeHtml(a.atlas_type)}</td>
+          <td class="num-col">${escapeHtml(a.num_labels)}</td>
+        </tr>`).join("");
+    }
   } catch (_) {
     // Ignore when offline
   }
@@ -1415,12 +1562,20 @@ async function queryCurrentCoordinates() {
   if (errorDiv) errorDiv.style.display = "none";
 
   try {
-    let url = `/api/neurosynth?x=${x}&y=${y}&z=${z}&radius=6&top=10&min_prob=${encodeURIComponent(minProb)}`;
+    const useNeurosynth = document.getElementById("neurosynth-checkbox")?.checked !== false;
+    const radius = document.getElementById("neurosynth-radius-select")?.value || "6";
+    const top = document.getElementById("neurosynth-top-select")?.value || "10";
+    let url = useNeurosynth
+      ? `/api/neurosynth?x=${x}&y=${y}&z=${z}&radius=${radius}&top=${top}&min_prob=${encodeURIComponent(minProb)}`
+      : `/api/fsl-atlas?x=${x}&y=${y}&z=${z}&min_prob=${encodeURIComponent(minProb)}`;
     if (atlasKey) url += `&atlas=${encodeURIComponent(atlasKey)}`;
 
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
+    const payload = await resp.json();
+    const data = useNeurosynth
+      ? payload
+      : { x, y, z, source: "offline fsl", associations: [], fsl_anatomy: payload };
     latestLookupResult = data;
 
     if (loadingDiv) loadingDiv.style.display = "none";
@@ -1519,13 +1674,17 @@ async function runRegionSearch() {
   const meta = document.getElementById("region-search-meta");
   if (!query || !tbody) return;
 
-  if (meta) meta.textContent = `Searching 20 FSL atlases for "${query}"...`;
+  if (meta) meta.textContent = `Searching for "${query}"...`;
 
   try {
-    const resp = await fetch(`/api/fsl-atlas/search?q=${encodeURIComponent(query)}`);
+    const atlasKey = document.getElementById("search-atlas-select")?.value || "";
+    let url = `/api/fsl-atlas/search?q=${encodeURIComponent(query)}`;
+    if (atlasKey) url += `&atlas=${encodeURIComponent(atlasKey)}`;
+    const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const results = data.results || [];
+    latestSearchResults = results;
     if (meta) meta.textContent = `Found ${results.length} matching structures. Click any row to jump.`;
 
     tbody.innerHTML = "";
@@ -1556,7 +1715,16 @@ function copyCurrentMNI() {
   if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
 }
 
-function copyLookupMarkdown() {
+function copyWithFeedback(btn, text) {
+  if (!navigator.clipboard) return;
+  navigator.clipboard.writeText(text).then(() => {
+    const label = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = label; }, 1400);
+  }).catch(() => showToast("Could not copy to the clipboard"));
+}
+
+function copyLookupMarkdown(btn) {
   if (!latestLookupResult) return;
   const r = latestLookupResult;
   const lines = [
@@ -1570,28 +1738,45 @@ function copyLookupMarkdown() {
     const p = h.atlas_type === "Probabilistic" ? `${Math.round(h.probability)}%` : "Discrete";
     lines.push(`| ${h.atlas_name} | ${h.region_name} | ${p} |`);
   });
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(lines.join("\n")).then(() => {
-      const btn = document.getElementById("btn-copy-md");
-      if (btn) {
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Copy Markdown"; }, 1400);
-      }
-    }).catch(() => {});
+  if ((r.associations || []).length > 0) {
+    lines.push("", `Neurosynth (${r.source})`, "", "| Term | Z | P(T\\|A) |", "| :--- | :---: | :---: |");
+    r.associations.forEach((a) => lines.push(`| ${a.term} | ${a.z_score} | ${a.posterior_prob} |`));
   }
+  copyWithFeedback(btn, lines.join("\n"));
 }
 
-function copyLookupJSON() {
-  if (!latestLookupResult) return;
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(JSON.stringify(latestLookupResult, null, 2)).then(() => {
-      const btn = document.getElementById("btn-copy-json");
-      if (btn) {
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Copy JSON"; }, 1400);
-      }
-    }).catch(() => {});
-  }
+function copyLookupJSON(btn) {
+  if (latestLookupResult) copyWithFeedback(btn, JSON.stringify(latestLookupResult, null, 2));
+}
+
+function copySearchMarkdown(btn) {
+  if (latestSearchResults.length === 0) return;
+  const rows = latestSearchResults.map((r) =>
+    `| ${r.region_name} | ${r.atlas_name} | ${r.cog_mni.map((v) => v.toFixed(1)).join(", ")} |`
+  );
+  copyWithFeedback(btn, ["| Region / Tract | Atlas | MNI CoG (x, y, z) |", "| :--- | :--- | :---: |", ...rows].join("\n"));
+}
+
+function copySearchJSON(btn) {
+  if (latestSearchResults.length > 0) copyWithFeedback(btn, JSON.stringify(latestSearchResults, null, 2));
+}
+
+function copyHeadersJSON(btn) {
+  if (loadedHeaders.length > 0) copyWithFeedback(btn, JSON.stringify(loadedHeaders, null, 2));
+}
+
+// ---------------------------------------------------------------------------
+// AI Assistant (MCP) Connection
+// ---------------------------------------------------------------------------
+function renderAssistantPane() {
+  const url = `${window.location.origin}/mcp`;
+  setElementText("mcp-url", url);
+  setElementText("mcp-command", `claude mcp add --transport http nvis ${url}`);
+}
+
+function copyElementText(btn, elementId) {
+  const el = document.getElementById(elementId);
+  if (el) copyWithFeedback(btn, el.innerText);
 }
 
 // ---------------------------------------------------------------------------
@@ -1722,7 +1907,15 @@ function updateHostUI() {
   const heading = document.getElementById("modal-explorer-heading");
   const subtitle = document.getElementById("modal-explorer-subtitle");
   const sysBtn = document.getElementById("btn-system-dialog");
-  const modeLabel = explorerOpenMode === "overlay" ? "Add Overlay / Surface / CIFTI" : "Open Neuroimaging File";
+  const modeLabel = {
+    overlay: "Add Overlay / Surface / CIFTI",
+    compare: `Compare with ${referenceVolume?.name}`
+  }[explorerOpenMode] || "Open File";
+  const isCompare = explorerOpenMode === "compare";
+  const openBtn = document.getElementById("btn-confirm-open");
+  const overlayBtn = document.getElementById("btn-confirm-overlay");
+  if (openBtn) openBtn.textContent = isCompare ? "Compare" : "Open";
+  if (overlayBtn) overlayBtn.style.display = isCompare ? "none" : "";
 
   if (currentHost === "localhost") {
     if (heading) heading.innerText = `${modeLabel} — localhost`;
@@ -1910,7 +2103,7 @@ function updateSelectedState() {
 
 async function confirmOpenSelectedFile(modeOverride) {
   if (!selectedFsEntry || !selectedFsEntry.path) return;
-  await openVolumePath(selectedFsEntry.path, currentHost, modeOverride || explorerOpenMode);
+  await openVolumePath(selectedFsEntry.path, currentHost, explorerOpenMode === "compare" ? "compare" : (modeOverride || explorerOpenMode));
 }
 
 async function openVolumePath(filePath, hostOverride = null, mode = "replace") {
@@ -1920,9 +2113,9 @@ async function openVolumePath(filePath, hostOverride = null, mode = "replace") {
     const res = await fetch("/api/fs/open", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: filePath, host: targetHost, mode })
+      body: JSON.stringify({ path: filePath, host: targetHost, mode, reference: referenceVolume })
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
     const data = await res.json();
     if (data.status === "ok") {
       await applyOpenedResponse(data);
@@ -1931,7 +2124,7 @@ async function openVolumePath(filePath, hostOverride = null, mode = "replace") {
       showExplorerError(data.message || "Failed to open file");
     }
   } catch (err) {
-    showExplorerError(`Failed to open file: ${err.message || err}`);
+    showExplorerError(`Could not open file: ${err.message || err}`);
   }
 }
 
@@ -1965,9 +2158,9 @@ async function openSystemFileDialog() {
     const res = await fetch("/api/open-dialog", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: explorerOpenMode })
+      body: JSON.stringify({ mode: explorerOpenMode, reference: referenceVolume })
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
     const data = await res.json();
     if (data.status === "ok") {
       await applyOpenedResponse(data);
@@ -2020,6 +2213,9 @@ async function handleBrowserFileSelected(event) {
 
 async function handleLocalFiles(files, mode = "replace") {
   if (!nv || !files || files.length === 0) return;
+  const isCompare = mode === "compare";
+  if (isCompare) mode = "overlay";
+  if (mode === "replace") referenceVolume = null;
   const createdUrls = [];
   try {
     const entries = files.map((file, idx) => {
@@ -2031,8 +2227,8 @@ async function handleLocalFiles(files, mode = "replace") {
         url: blobUrl,
         name: file.name,
         asset_kind: kind,
-        colormap: (mode === "overlay" || idx > 0 || kind === "cifti") ? "warm" : "gray",
-        opacity: (mode === "overlay" && kind === "volume") ? 0.65 : 1.0
+        colormap: isCompare ? "red" : (mode === "overlay" || idx > 0 || kind === "cifti") ? "warm" : "gray",
+        opacity: isCompare ? 0.5 : (mode === "overlay" && kind === "volume") ? 0.65 : 1.0
       };
     });
 

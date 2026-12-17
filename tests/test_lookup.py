@@ -42,7 +42,6 @@ def test_fsl_coordinate_math_and_offline_query() -> None:
     res: FSLCoordinateResult = client.query_coordinate(-24.0, -2.0, -20.0)
     assert len(res.hits) > 0
     assert any("amygdala" in h.region_name.lower() for h in res.hits)
-    assert "### FSL Anatomy" in res.format_markdown()
     assert "MNI [-24.0, -2.0, -20.0]" in res.to_summary_text()
 
     matches: list[FSLRegionSearchResult] = client.search_regions("Insular Cortex")

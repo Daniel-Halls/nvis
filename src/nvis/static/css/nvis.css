@@ -504,6 +504,76 @@ canvas {
   display: block;
 }
 
+.toast {
+  position: absolute;
+  bottom: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  padding: 7px 12px;
+  background: var(--nvis-surface-elevated);
+  border: 1px solid var(--nvis-border);
+  border-radius: 6px;
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+  z-index: 20;
+}
+
+.compare-section .segmented-group button {
+  flex: 1;
+}
+
+.atlas-catalog {
+  border-top: 1px solid var(--nvis-border);
+  font-size: 0.72rem;
+}
+
+.atlas-catalog summary {
+  padding: 7px 10px;
+  color: var(--nvis-secondary);
+  cursor: pointer;
+}
+
+.atlas-catalog-scroll {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+#search-atlas-select {
+  max-width: 110px;
+}
+
+.assistant-pane {
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--nvis-secondary);
+}
+
+.assistant-pane h3 {
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--nvis-fg);
+}
+
+.assistant-pane code {
+  width: 100%;
+  padding: 8px;
+  background: var(--nvis-bg);
+  border: 1px solid var(--nvis-border);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--nvis-fg);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* 2D Image Viewer */
 .image-viewer {
   position: absolute;

@@ -1,9 +1,8 @@
-"""nVIS: Interactive WebGL2 NIfTI, CIFTI, and GIfTI visualization platform.
+"""nVIS: desktop app for viewing NIfTI, CIFTI, GIfTI, tractography, and PNG files.
 
-Provides a standalone local/remote neuroimaging visualization workstation,
-offline 20-atlas FSL MNI152 coordinate & region lookup, Neurosynth functional
-decoding, pure-Python header inspection, headless QA snapshots, and an MCP
-server for modern AI harnesses.
+Everything happens in the app window: local and SSH file browsing, volume
+comparison, offline 20-atlas FSL MNI152 coordinate & region lookup, Neurosynth
+decoding, header inspection, and a local MCP endpoint for AI assistants.
 """
 
 from nvis.file_explorer import LocalFileExplorer
@@ -16,7 +15,6 @@ from nvis.fsl_atlas import (
     search_fsl_regions,
 )
 from nvis.header_inspector import NeuroHeaderInspector
-from nvis.headless_qa import HeadlessQAGenerator, PurePNGWriter
 from nvis.launcher import NVisDesktopLauncher
 from nvis.mcp_server import NVisMCPServer
 from nvis.neurosynth import (
@@ -25,7 +23,6 @@ from nvis.neurosynth import (
     NeurosynthResult,
     query_neurosynth_coordinates,
 )
-from nvis.range_server import ByteRangeHTTPHandler, ByteRangeHTTPServer
 from nvis.schemas import (
     NeuroHeaderInfo,
     NiiVueLayerSpec,
@@ -46,13 +43,10 @@ from nvis.themes import ThemeRegistry
 __version__: str = "0.1.0"
 
 __all__: list[str] = [
-    "ByteRangeHTTPHandler",
-    "ByteRangeHTTPServer",
     "FSLAtlasClient",
     "FSLAtlasHit",
     "FSLCoordinateResult",
     "FSLRegionSearchResult",
-    "HeadlessQAGenerator",
     "LocalFileExplorer",
     "NVisBridgeHandler",
     "NVisDesktopLauncher",
@@ -67,7 +61,6 @@ __all__: list[str] = [
     "NeurosynthResult",
     "NiiVueLayerSpec",
     "NiiVueSceneSpec",
-    "PurePNGWriter",
     "SSHControlMasterPool",
     "SceneImageSpec",
     "SurfaceOverlaySpec",

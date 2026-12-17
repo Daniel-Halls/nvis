@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from nvis.launcher import NVisDesktopLauncher
+import pytest
+
+from nvis.launcher import NVisDesktopLauncher, main
 from nvis.sidecar import NVisSidecarRunner
 from tests.test_schemas_and_inspector import create_synthetic_nifti1_bytes
 
@@ -32,8 +34,6 @@ def test_sidecar_runner_starts_and_preloads_scene(tmp_path: Path) -> None:
     runner: NVisSidecarRunner = NVisSidecarRunner(
         workspace_dir=tmp_path,
         files=[vol_file],
-        slice_type="axial",
-        crosshair_mni=(-24.0, -2.0, -20.0),
         port=0,
     )
     url: str = runner.start_background()
@@ -46,8 +46,6 @@ def test_sidecar_runner_starts_and_preloads_scene(tmp_path: Path) -> None:
 
         with opener.open(f"{url}/api/scene") as resp:
             scene: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-            assert scene["slice_type"] == "axial"
-            assert scene["crosshair_mni"] == [-24.0, -2.0, -20.0]
             assert scene["volumes"][0]["artifact_uri"] == str(vol_file.resolve())
     finally:
         runner.stop()
@@ -92,46 +90,48 @@ def test_sidecar_stdout_handshake_and_stdin_eof_exit(tmp_path: Path) -> None:
         assert exit_code == 0
 
 
-def test_desktop_launcher_argument_forwarding(tmp_path: Path) -> None:
-    """Verify NVisDesktopLauncher constructs exact CLI args for nvis-desktop.
+def test_nvis_command_only_opens_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify 'nvis' opens the window with files and rejects old subcommands.
 
     Parameters
     ------------
     tmp_path: Path
         Pytest temporary directory fixture.
+    monkeypatch: pytest.MonkeyPatch
+        Pytest attribute patching fixture.
+    capsys: pytest.CaptureFixture[str]
+        Pytest output capture fixture.
 
     Returns
     --------
         None: NoneType object
-            Asserts workspace, file, overlay, surface, and MNI forwarding.
+            Asserts forwarded arguments, exit codes, and the help message.
     """
-    f1: Path = tmp_path / "anat.nii.gz"
-    ov: Path = tmp_path / "stat.dscalar.nii"
-    sf: Path = tmp_path / "L.surf.gii"
+    vol: Path = tmp_path / "anat.nii.gz"
+    vol.write_bytes(b"x")
     fake_bin: Path = tmp_path / "nvis-desktop"
-    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-
-    launcher: NVisDesktopLauncher = NVisDesktopLauncher(
-        workspace_dir=tmp_path,
-        files=[f1],
-        overlays=[ov],
-        surfaces=[sf],
-        slice_type="render3d",
-        crosshair_mni=(-24.0, -2.0, -20.0),
+    monkeypatch.setattr(
+        NVisDesktopLauncher, "find_desktop_binary", lambda self: fake_bin
     )
-    args: list[str] = launcher.build_desktop_args(fake_bin)
-    assert args[0] == str(fake_bin)
-    assert "--workspace" in args
-    assert "--file" in args and str(f1.resolve()) in args
-    assert "--overlay" in args and str(ov.resolve()) in args
-    assert "--surface" in args and str(sf.resolve()) in args
-    assert "--view" in args and "render3d" in args
-    assert "--mni" in args and "-24.0" in args
 
-    with (
-        patch.object(launcher, "find_desktop_binary", return_value=fake_bin),
-        patch("nvis.launcher.subprocess.run") as mock_run,
-    ):
-        ok: bool = launcher.launch_desktop()
-        assert ok is True
-        mock_run.assert_called_once()
+    with patch("nvis.launcher.subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        for argv, forwarded in (
+            ([], []),
+            ([vol], ["--workspace", vol.parent.resolve(), "--file", vol.resolve()]),
+        ):
+            monkeypatch.setattr(sys, "argv", ["nvis", *map(str, argv)])
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+            assert exc_info.value.code == 0
+            assert mock_run.call_args.args[0] == [str(fake_bin), *map(str, forwarded)]
+
+        mock_run.reset_mock()
+        monkeypatch.setattr(sys, "argv", ["nvis", "lookup"])
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 2
+        mock_run.assert_not_called()
+    assert "nVIS is a desktop app" in capsys.readouterr().err

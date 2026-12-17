@@ -42,6 +42,8 @@
           title="Add a volume overlay, cortical surface, CIFTI layer, or tractography file">
           + Overlay
         </button>
+        <button id="btn-compare" class="secondary-btn" onclick="startCompare()"
+          title="Compare a second volume against the open one, e.g. to check registration">Compare</button>
         <div class="demo-dropdown">
           <button id="btn-demo-volume" class="secondary-btn" onclick="loadDemoVolume()"
             title="Load MNI152 T1w template volume">
@@ -75,8 +77,8 @@
           title="Toggle Linear vs Nearest-Neighbor interpolation (use Nearest for atlases)">Linear</button>
         <button id="btn-toggle-cbar" class="secondary-btn active" onclick="toggleColorbar()"
           title="Toggle Colorbar visibility">CBar</button>
-        <button id="btn-screenshot" class="secondary-btn" onclick="saveScreenshot()"
-          title="Save canvas PNG screenshot">PNG</button>
+        <button id="btn-screenshot" class="secondary-btn" onclick="saveViewImage()"
+          title="Save the current view as a PNG in your Downloads folder">Save Image</button>
         <select id="theme-select" class="compact-select" onchange="applyThemeByName(this.value)"
           title="Switch UI color theme">
           <option value="nvis-grid">nVIS Grid</option>
@@ -115,6 +117,19 @@
             No files loaded yet.<br>
             Open a <strong>NIfTI</strong>, <strong>CIFTI</strong> (<code>.dscalar.nii</code>, <code>.dtseries.nii</code>, <code>.dlabel.nii</code>), <strong>GIfTI</strong> (<code>.surf.gii</code>), or drag &amp; drop files onto the canvas.
           </div>
+        </div>
+      </div>
+
+      <!-- Compare top volume against the ones below (auto-shown with 2+ volumes) -->
+      <div id="compare-section" class="sidebar-section compare-section" style="display: none;">
+        <div class="section-header"><h2>Compare Top Volume</h2></div>
+        <div class="segmented-group">
+          <button id="btn-compare-blend" class="active" onclick="setCompareMode('blend')"
+            title="See both volumes at once; adjust with the top layer's Opacity">Blend</button>
+          <button id="btn-compare-edges" onclick="setCompareMode('edges')"
+            title="Draw only the tissue edges of the top volume; raise its Min for fewer edges">Edges</button>
+          <button id="btn-compare-flicker" onclick="setCompareMode('flicker')"
+            title="Alternate between the two volumes to spot movement">Flicker</button>
         </div>
       </div>
 
@@ -198,6 +213,8 @@
         </div>
       </div>
 
+      <div id="toast" class="toast" role="status" style="display: none;"></div>
+
       <div id="hud" class="hud">
         <div><strong>Host:</strong> <span id="hud-host">localhost</span> &bull; <strong>Layers:</strong> <span id="hud-layers">0</span></div>
         <div id="hud-anatomy" class="hud-anatomy">Click brain or press Lookup to decode MNI coordinates</div>
@@ -214,6 +231,7 @@
         <button id="rtab-lookup" class="tab-btn active" onclick="switchRightTab('lookup')">What's This?</button>
         <button id="rtab-search" class="tab-btn" onclick="switchRightTab('search')">Region Search</button>
         <button id="rtab-header" class="tab-btn" onclick="switchRightTab('header')">Header</button>
+        <button id="rtab-assistant" class="tab-btn" onclick="switchRightTab('assistant')">AI</button>
       </div>
 
       <!-- TAB 1: Coordinate Lookup (FSL 20 Atlases + Neurosynth) -->
@@ -243,6 +261,22 @@
           </select>
           <select id="atlas-filter-select" class="compact-select" onchange="queryCurrentCoordinates()" title="Filter by FSL Atlas">
             <option value="">All 20 Atlases</option>
+          </select>
+          <label class="checkbox-label" title="Decode sends the coordinate to neurosynth.org. Untick to stay fully offline.">
+            <input type="checkbox" id="neurosynth-checkbox" checked> Neurosynth (online)
+          </label>
+          <select id="neurosynth-radius-select" class="compact-select" title="Neurosynth search radius">
+            <option value="2">2 mm</option>
+            <option value="4">4 mm</option>
+            <option value="6" selected>6 mm</option>
+            <option value="8">8 mm</option>
+            <option value="10">10 mm</option>
+            <option value="12">12 mm</option>
+          </select>
+          <select id="neurosynth-top-select" class="compact-select" title="Number of Neurosynth terms">
+            <option value="10" selected>Top 10</option>
+            <option value="25">Top 25</option>
+            <option value="50">Top 50</option>
           </select>
         </div>
 
@@ -298,8 +332,8 @@
 
         <div class="lookup-footer">
           <button class="mini-btn" onclick="copyCurrentMNI()" title="Copy MNI coordinates to clipboard">Copy MNI</button>
-          <button id="btn-copy-md" class="mini-btn" onclick="copyLookupMarkdown()" title="Copy Markdown table">Copy Markdown</button>
-          <button id="btn-copy-json" class="mini-btn" onclick="copyLookupJSON()" title="Copy JSON payload">Copy JSON</button>
+          <button id="btn-copy-md" class="mini-btn" onclick="copyLookupMarkdown(this)" title="Copy Markdown table">Copy Markdown</button>
+          <button id="btn-copy-json" class="mini-btn" onclick="copyLookupJSON(this)" title="Copy JSON payload">Copy JSON</button>
         </div>
       </div>
 
@@ -309,6 +343,9 @@
           <input type="text" id="region-search-input"
             placeholder="Search brain region (e.g. Amygdala, Insula, Broca, CST)..."
             onkeydown="if(event.key==='Enter') runRegionSearch()">
+          <select id="search-atlas-select" class="compact-select" onchange="runRegionSearch()" title="Search one atlas only">
+            <option value="">All 20 Atlases</option>
+          </select>
           <button class="primary-btn" onclick="runRegionSearch()">Search</button>
         </div>
         <div id="region-search-meta" class="search-meta">
@@ -330,6 +367,19 @@
             </tbody>
           </table>
         </div>
+        <details class="atlas-catalog">
+          <summary>About the atlases</summary>
+          <div class="atlas-catalog-scroll">
+            <table class="data-table">
+              <thead><tr><th>Atlas</th><th>Type</th><th class="num-col">Regions</th></tr></thead>
+              <tbody id="atlas-catalog-body"></tbody>
+            </table>
+          </div>
+        </details>
+        <div class="lookup-footer">
+          <button class="mini-btn" onclick="copySearchMarkdown(this)" title="Copy results as a Markdown table">Copy Markdown</button>
+          <button class="mini-btn" onclick="copySearchJSON(this)" title="Copy results as JSON">Copy JSON</button>
+        </div>
       </div>
 
       <!-- TAB 3: Header Inspector -->
@@ -338,6 +388,24 @@
           <div class="empty-panel-hint">
             Open a local or remote file to inspect its NIfTI-1/2, CIFTI-2, or GIfTI header metadata, voxel dimensions, orientation, brain structures, and map names.
           </div>
+        </div>
+        <div class="lookup-footer">
+          <button class="mini-btn" onclick="copyHeadersJSON(this)" title="Copy header metadata as JSON">Copy JSON</button>
+        </div>
+      </div>
+
+      <!-- TAB 4: AI Assistant Connection (MCP) -->
+      <div id="pane-assistant" class="tab-pane">
+        <div class="assistant-pane">
+          <p>Let an AI assistant on this computer look up coordinates, read file headers, see where you clicked and open files in this window. It works while nVIS is open.</p>
+          <h3>Claude Code</h3>
+          <p>Run this once in a terminal:</p>
+          <code id="mcp-command"></code>
+          <button class="mini-btn" onclick="copyElementText(this, 'mcp-command')">Copy command</button>
+          <h3>Other MCP apps</h3>
+          <p>Add a streamable HTTP server with this address:</p>
+          <code id="mcp-url"></code>
+          <button class="mini-btn" onclick="copyElementText(this, 'mcp-url')">Copy address</button>
         </div>
       </div>
     </aside>

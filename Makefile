@@ -1,4 +1,4 @@
-.PHONY: all install sync cli desktop desktop-dev test lint format clean help
+.PHONY: all install sync tool desktop desktop-dev test lint format clean help
 
 all: install
 
@@ -11,12 +11,12 @@ install:
 	@if [ -f data/fsl_atlases.db ] && [ ! -f "$${HOME}/.nvis/data/fsl_atlases.db" ]; then \
 		cp data/fsl_atlases.db "$${HOME}/.nvis/data/fsl_atlases.db"; \
 	fi
-	@echo "nVIS standalone desktop app installed! Run 'nvis' or 'nvis-desktop'."
+	@echo "nVIS standalone desktop app installed! Run 'nvis' to open it."
 
 sync:
 	uv sync --all-extras
 
-cli:
+tool:
 	uv tool install --editable . --force
 
 desktop:
@@ -43,11 +43,11 @@ clean:
 
 help:
 	@echo "nVIS Makefile targets:"
-	@echo "  make install      - Sync deps, install CLI, build Rust/Tauri GUI, seed atlas DB"
+	@echo "  make install      - Sync deps, build and install the app, seed atlas DB"
 	@echo "  make desktop      - Build release Rust/Tauri nvis-desktop binary"
 	@echo "  make desktop-dev  - Build debug Rust/Tauri nvis-desktop binary"
 	@echo "  make sync         - Synchronize Python dependencies with uv"
-	@echo "  make cli          - Install nvis, nvis-mcp, and nvis-sidecar into ~/.local/bin"
+	@echo "  make tool         - Install the nvis launcher and engine into ~/.local/bin"
 	@echo "  make test         - Run full pytest test suite"
 	@echo "  make lint         - Run ruff and strict mypy checks"
 	@echo "  make format       - Format and auto-fix code with ruff"
