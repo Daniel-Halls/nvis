@@ -158,7 +158,7 @@ class NVisMCPServer:
             {
                 "name": "push_viewer_scene",
                 "description": (
-                    "Push NIfTI, CIFTI, GIfTI, or tractography files to a "
+                    "Push NIfTI, CIFTI, GIfTI, tractography, or PNG files to a "
                     "running nVIS WebGL2 viewer instance."
                 ),
                 "inputSchema": {

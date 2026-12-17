@@ -38,6 +38,7 @@ def test_file_explorer_classification_and_cifti_surface_pairing(
     assert explorer.classify_file("sub-01_hemi-L.func.gii") == "cifti"
     assert explorer.classify_file("sub-01_hemi-L.surf.gii") == "surface"
     assert explorer.classify_file("tracts.tck") == "tractography"
+    assert explorer.classify_file("sub-01_qc.PNG") == "image"
     assert explorer.classify_file("readme.txt") == "other"
 
     left_surf: Path = tmp_path / "sub-01.L.midthickness.32k_fs_LR.surf.gii"
@@ -155,6 +156,56 @@ def test_file_explorer_remote_ssh_staging(tmp_path: Path) -> None:
         )
         assert staged.is_file()
         assert staged.read_bytes() == b"REMOTE_CIFTI_PAYLOAD"
+
+
+def test_remote_listing_script_and_png_refetch(tmp_path: Path) -> None:
+    """Verify the remote listing script finds PNGs and PNGs are never stale.
+
+    Parameters
+    ------------
+    tmp_path: Path
+        Pytest temporary directory fixture.
+
+    Returns
+    --------
+        None: NoneType object
+            Asserts PNG classification by the script that runs on the remote
+            host, and that a regenerated remote PNG replaces the staged copy
+            while volumes still come from cache.
+    """
+    remote_dir: Path = tmp_path / "remote"
+    remote_dir.mkdir()
+    (remote_dir / "qc.png").write_bytes(b"first")
+    (remote_dir / "T1w.nii.gz").write_bytes(b"first")
+    (remote_dir / "notes.txt").write_text("x", encoding="utf-8")
+
+    explorer: LocalFileExplorer = LocalFileExplorer(
+        default_dir=tmp_path, cache_root=tmp_path / "cache"
+    )
+    # Run the remote commands in a local shell, exactly as sshd would
+    with patch(
+        "nvis.file_explorer.SSHControlMasterPool.build_ssh_args",
+        return_value=["sh", "-c"],
+    ):
+        listing = explorer.list_directory(str(remote_dir), host="hpc-node")
+        kinds = {
+            e["name"]: (e["asset_kind"], e["is_volume"])
+            for e in listing["entries"]
+        }
+        assert kinds == {
+            "qc.png": ("image", True),
+            "T1w.nii.gz": ("volume", True),
+            "notes.txt": ("other", False),
+        }
+
+        for name, expected in (("qc.png", b"second"), ("T1w.nii.gz", b"first")):
+            remote_file: Path = remote_dir / name
+            explorer.stage_remote_volume("hpc-node", str(remote_file))
+            remote_file.write_bytes(b"second")
+            staged: Path = explorer.stage_remote_volume(
+                "hpc-node", str(remote_file)
+            )
+            assert staged.read_bytes() == expected
 
 
 def test_range_server_and_headless_qa(tmp_path: Path) -> None:

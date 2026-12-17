@@ -2,7 +2,7 @@
 
 **nVIS** is a standalone native desktop (Rust + Tauri v2) neuroimaging visualization and anatomical lookup application extracted and expanded from Neuri.
 
-It launches as a native OS window (`nvis` / `nvis-desktop`) powered by a Rust Tauri v2 shell and local loopback engine, providing hardware-accelerated WebGL2 rendering for **NIfTI**, **CIFTI-2**, **GIfTI surfaces**, and **tractography**, combined with **offline 20-atlas FSL MNI152 lookup**, **Neurosynth functional decoding**, **zero-daemon remote SSH browsing**, **headless QA snapshots**, and an **MCP server** for modern AI harnesses.
+It launches as a native OS window (`nvis` / `nvis-desktop`) powered by a Rust Tauri v2 shell and local loopback engine, providing hardware-accelerated WebGL2 rendering for **NIfTI**, **CIFTI-2**, **GIfTI surfaces**, and **tractography**, plus **PNG** figures, combined with **offline 20-atlas FSL MNI152 lookup**, **Neurosynth functional decoding**, **zero-daemon remote SSH browsing**, **headless QA snapshots**, and an **MCP server** for modern AI harnesses.
 
 ## Architecture
 
@@ -30,6 +30,9 @@ nvis-desktop
 nvis view sub-01_T1w.nii.gz --overlay stat_zmap.nii.gz
 nvis view sub-01_L.midthickness.surf.gii --overlay sub-01_myelin.dscalar.nii
 nvis view sub-01_task-rest.dtseries.nii --surface L.inflated.surf.gii --surface R.inflated.surf.gii
+
+# Open PNG figures (QC reports, plots); use the arrow keys to step between them
+nvis view sub-01_qc.png sub-02_qc.png
 
 # Compare registration between two volumes (gray reference + red overlay)
 nvis compare fixed_T1w.nii.gz moving_T1w.nii.gz

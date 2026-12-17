@@ -44,6 +44,7 @@ class LocalFileExplorer:
         *NeuroHeaderInspector.SURFACE_MESH_SUFFIXES,
         *NeuroHeaderInspector.TRACTOGRAPHY_SUFFIXES,
         *NeuroHeaderInspector.VOLUME_SUFFIXES,
+        *NeuroHeaderInspector.IMAGE_SUFFIXES,
     )
 
     def __init__(
@@ -75,7 +76,7 @@ class LocalFileExplorer:
         self._inspector: NeuroHeaderInspector = NeuroHeaderInspector()
 
     def is_volume_file(self, filename: str) -> bool:
-        """Determine whether a filename is a supported neuroimaging asset.
+        """Determine whether a filename is an asset nVIS can open.
 
         Parameters
         ------------
@@ -86,14 +87,14 @@ class LocalFileExplorer:
         --------
             bool: boolean object
                 True if filename matches a known NIfTI, CIFTI, GIfTI, mesh,
-                or tractography extension.
+                tractography, or PNG image extension.
         """
         asset_kind: str = self._inspector.classify_asset(filename)
         is_neuro: bool = asset_kind != "other"
         return is_neuro
 
     def classify_file(self, filename: str) -> str:
-        """Classify a filename into volume, surface, cifti, tractography, or other.
+        """Classify a filename into an asset kind such as volume, cifti, or image.
 
         Parameters
         ------------
@@ -451,6 +452,7 @@ class LocalFileExplorer:
         surf_json: str = json.dumps(list(NeuroHeaderInspector.SURFACE_MESH_SUFFIXES))
         tract_json: str = json.dumps(list(NeuroHeaderInspector.TRACTOGRAPHY_SUFFIXES))
         vol_json: str = json.dumps(list(NeuroHeaderInspector.VOLUME_SUFFIXES))
+        image_json: str = json.dumps(list(NeuroHeaderInspector.IMAGE_SUFFIXES))
         path_json: str = json.dumps(target_dir_str)
         script: str = (
             "import json, os\n"
@@ -460,6 +462,7 @@ class LocalFileExplorer:
             f"surf_e = tuple({surf_json})\n"
             f"tract_e = tuple({tract_json})\n"
             f"vol_e = tuple({vol_json})\n"
+            f"image_e = tuple({image_json})\n"
             f"req = {path_json}\n"
             "home = str(Path.home())\n"
             "cwd = str(Path.cwd())\n"
@@ -472,6 +475,7 @@ class LocalFileExplorer:
             "    if any(ln.endswith(x) for x in tract_e): return 'tractography'\n"
             "    if any(ln.endswith(x) for x in surf_e): return 'surface'\n"
             "    if any(ln.endswith(x) for x in vol_e): return 'volume'\n"
+            "    if any(ln.endswith(x) for x in image_e): return 'image'\n"
             "    return 'other'\n"
             "def fmt(b):\n"
             "    if b < 1024: return f'{b} B'\n"
@@ -577,7 +581,10 @@ class LocalFileExplorer:
         return fallback
 
     def stage_remote_volume(self, host: str, remote_path: str) -> Path:
-        """Stage a neuroimaging file from a remote SSH host to local cache.
+        """Stage a file from a remote SSH host to local cache.
+
+        Images are small and often regenerated in place (QC figures), so they
+        are fetched on every open rather than reused from the cache.
 
         Parameters
         ------------
@@ -603,7 +610,12 @@ class LocalFileExplorer:
             base_name = "volume.nii.gz"
 
         staged_file: Path = host_cache_dir / f"{path_hash}_{base_name}"
-        if staged_file.is_file() and staged_file.stat().st_size > 0:
+        is_image: bool = self._inspector.classify_asset(base_name) == "image"
+        if (
+            not is_image
+            and staged_file.is_file()
+            and staged_file.stat().st_size > 0
+        ):
             return staged_file
 
         pool: SSHControlMasterPool = SSHControlMasterPool()
@@ -675,8 +687,9 @@ class LocalFileExplorer:
 
         apple_script: str = (
             'POSIX path of (choose file with prompt '
-            '"Select Neuroimaging File '
-            '(.nii, .nii.gz, .dscalar.nii, .dtseries.nii, .gii, .mgz, .tck)")'
+            '"Select Neuroimaging File or PNG Image '
+            '(.nii, .nii.gz, .dscalar.nii, .dtseries.nii, .gii, .mgz, .tck, '
+            '.png)")'
         )
         try:
             res = subprocess.run(
@@ -727,7 +740,8 @@ class LocalFileExplorer:
                     "--title=Select Neuroimaging File",
                     (
                         "--file-filter=Neuroimaging Files | "
-                        "*.nii *.nii.gz *.gii *.mz3 *.mgh *.mgz *.dcm *.tck *.trk"
+                        "*.nii *.nii.gz *.gii *.mz3 *.mgh *.mgz *.dcm *.tck *.trk "
+                        "*.png"
                     ),
                     "--file-filter=All Files | *",
                 ]
@@ -748,7 +762,7 @@ class LocalFileExplorer:
                     "kdialog",
                     "--getopenfilename",
                     str(self._default_dir),
-                    "*.nii *.nii.gz *.gii *.mz3 *.mgz *.tck|Neuroimaging Files",
+                    "*.nii *.nii.gz *.gii *.mz3 *.mgz *.tck *.png|Neuroimaging Files",
                 ]
                 res = subprocess.run(
                     cmd, capture_output=True, text=True, timeout=120
@@ -802,7 +816,8 @@ class LocalFileExplorer:
                 filetypes=[
                     (
                         "Neuroimaging Files",
-                        "*.nii;*.nii.gz;*.gii;*.mz3;*.mgh;*.mgz;*.dcm;*.tck;*.trk",
+                        "*.nii;*.nii.gz;*.gii;*.mz3;*.mgh;*.mgz;*.dcm;"
+                        "*.tck;*.trk;*.png",
                     ),
                     ("All Files", "*.*"),
                 ],

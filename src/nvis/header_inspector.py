@@ -111,9 +111,23 @@ class NeuroHeaderInspector:
         ".head",
     )
 
+    IMAGE_SUFFIXES: tuple[str, ...] = (".png",)
+
+    PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
+
+    PNG_COLOR_TYPES: dict[int, str] = {
+        0: "grayscale",
+        2: "RGB",
+        3: "palette",
+        4: "grayscale+alpha",
+        6: "RGBA",
+    }
+
     def classify_asset(
         self, filename: str
-    ) -> Literal["volume", "surface", "cifti", "tractography", "other"]:
+    ) -> Literal[
+        "volume", "surface", "cifti", "tractography", "image", "other"
+    ]:
         """Classify a neuroimaging filename into its visualization asset kind.
 
         Parameters
@@ -123,7 +137,7 @@ class NeuroHeaderInspector:
 
         Returns
         --------
-            Literal["volume", "surface", "cifti", "tractography", "other"]:
+            Literal["volume", "surface", "cifti", "tractography", "image", "other"]:
                 Asset category string.
         """
         lower_name: str = Path(filename).name.lower()
@@ -137,6 +151,8 @@ class NeuroHeaderInspector:
             return "surface"
         if any(lower_name.endswith(s) for s in self.VOLUME_SUFFIXES):
             return "volume"
+        if any(lower_name.endswith(s) for s in self.IMAGE_SUFFIXES):
+            return "image"
         return "other"
 
     def detect_hemisphere(self, filename: str) -> str | None:
@@ -202,6 +218,8 @@ class NeuroHeaderInspector:
         resolved: Path = Path(file_path).resolve()
         size_bytes: int = resolved.stat().st_size if resolved.is_file() else 0
         asset_kind = self.classify_asset(resolved.name)
+        if asset_kind == "image":
+            return self._inspect_png(resolved=resolved, size_bytes=size_bytes)
         hemisphere: str | None = self.detect_hemisphere(resolved.name)
         cifti_subtype: str | None = self.detect_cifti_subtype(resolved.name)
 
@@ -241,6 +259,54 @@ class NeuroHeaderInspector:
             size_bytes=size_bytes,
             hemisphere=hemisphere,
             cifti_subtype=cifti_subtype,
+        )
+        return info
+
+    def _inspect_png(self, resolved: Path, size_bytes: int) -> NeuroHeaderInfo:
+        """Read pixel dimensions and colour type from a PNG IHDR chunk.
+
+        Parameters
+        ------------
+        resolved: Path
+            Resolved PNG file path.
+        size_bytes: int
+            File size in bytes.
+
+        Returns
+        --------
+            NeuroHeaderInfo: NeuroHeaderInfo instance
+                Image metadata, with format 'Unknown' if the PNG signature
+                is missing.
+        """
+        raw: bytes = b""
+        if resolved.is_file():
+            with resolved.open("rb") as png_f:
+                raw = png_f.read(26)
+
+        file_format: str = "Unknown"
+        shape: list[int] = []
+        datatype: str = "unknown"
+        if (
+            len(raw) == 26
+            and raw.startswith(self.PNG_SIGNATURE)
+            and raw[12:16] == b"IHDR"
+        ):
+            width, height, bit_depth, color_type = struct.unpack(
+                ">IIBB", raw[16:26]
+            )
+            file_format = "PNG"
+            shape = [width, height]
+            color_name: str = self.PNG_COLOR_TYPES.get(color_type, "unknown")
+            datatype = f"{bit_depth}-bit {color_name}"
+
+        info: NeuroHeaderInfo = NeuroHeaderInfo(
+            path=str(resolved),
+            filename=resolved.name,
+            file_format=file_format,
+            asset_kind="image",
+            size_bytes=size_bytes,
+            shape=shape,
+            datatype=datatype,
         )
         return info
 

@@ -191,7 +191,7 @@ class NVisCLI:
         files: Annotated[
             list[Path] | None,
             typer.Argument(
-                help="NIfTI, CIFTI, GIfTI, or tractography file(s) to open."
+                help="NIfTI, CIFTI, GIfTI, tractography, or PNG file(s) to open."
             ),
         ] = None,
         overlay: Annotated[

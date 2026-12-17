@@ -7,9 +7,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from nvis.headless_qa import PurePNGWriter
 from nvis.server import NVisServer
 from tests.test_schemas_and_inspector import (
     create_synthetic_cifti2_bytes,
@@ -143,6 +145,93 @@ def test_nvis_server_endpoints_nifti_cifti_and_lookup(tmp_path: Path) -> None:
         with opener.open(f"{base_url}/api/themes") as resp:
             themes_data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
             assert len(themes_data["themes"]) >= 4
+    finally:
+        server.stop()
+
+
+def test_open_png_locally_and_over_ssh(tmp_path: Path) -> None:
+    """Verify PNGs open through the API from localhost and an SSH host.
+
+    Parameters
+    ------------
+    tmp_path: Path
+        Pytest temporary directory fixture.
+
+    Returns
+    --------
+        None: NoneType object
+            Asserts scene images, PNG header, MIME type, and overlay stacking.
+    """
+    nii_file: Path = tmp_path / "sub-01_T1w.nii"
+    nii_file.write_bytes(create_synthetic_nifti1_bytes(4, 4, 4))
+    png_file: Path = tmp_path / "sub-01_qc.png"
+    PurePNGWriter().write_rgb_png(6, 4, bytes(6 * 4 * 3), png_file)
+
+    server: NVisServer = NVisServer(
+        host="127.0.0.1", port=0, workspace_dir=tmp_path
+    )
+    base_url: str = server.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def open_file(path: Path, host: str, mode: str) -> dict[str, Any]:
+        """Open a file through the API and return the decoded response.
+
+        Parameters
+        ------------
+        path: Path
+            File path to open.
+        host: str
+            Source host.
+        mode: str
+            'replace' or 'overlay'.
+
+        Returns
+        --------
+            dict[str, Any]: dictionary object
+                Open response payload.
+        """
+        req = urllib.request.Request(
+            f"{base_url}/api/fs/open",
+            data=json.dumps(
+                {"path": str(path), "host": host, "mode": mode}
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with opener.open(req) as resp:
+            payload: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+        return payload
+
+    try:
+        open_file(nii_file, "localhost", "replace")
+        local = open_file(png_file, "localhost", "overlay")
+        assert local["asset_kind"] == "image"
+        assert local["header"]["file_format"] == "PNG"
+        assert local["header"]["shape"] == [6, 4]
+        assert local["header"]["datatype"] == "8-bit RGB"
+        assert len(local["scene"]["volumes"]) == 1
+        assert [im["name"] for im in local["scene"]["images"]] == [png_file.name]
+
+        with (
+            patch(
+                "nvis.file_explorer.SSHControlMasterPool.build_ssh_args",
+                return_value=["sh", "-c"],
+            ),
+            patch(
+                "nvis.file_explorer.tempfile.gettempdir",
+                return_value=str(tmp_path / "staging"),
+            ),
+        ):
+            remote = open_file(png_file, "hpc-node", "replace")
+        assert remote["asset_kind"] == "image"
+        assert remote["scene"]["volumes"] == []
+        remote_image = remote["scene"]["images"][0]
+        assert remote_image["name"] == png_file.name
+        assert remote_image["artifact_uri"] != str(png_file)
+
+        uri: str = urllib.parse.quote(remote_image["artifact_uri"])
+        with opener.open(f"{base_url}/api/file/qc.png?uri={uri}&v=1") as resp:
+            assert resp.headers["Content-Type"] == "image/png"
+            assert resp.read() == png_file.read_bytes()
     finally:
         server.stop()
 
@@ -285,6 +374,7 @@ async function main() {
   assert.strictEqual(context.classifyFileName("sub-01.dtseries.nii"), "cifti");
   assert.strictEqual(context.classifyFileName("sub-01.L.surf.gii"), "surface");
   assert.strictEqual(context.classifyFileName("fibers.tck"), "tractography");
+  assert.strictEqual(context.classifyFileName("sub-01_QC.png"), "image");
 
   // Verify all 6 view modes including Mosaic
   context.setViewMode("axial");
@@ -307,6 +397,32 @@ async function main() {
   assert.strictEqual(calls.meshes.length, 1);
   assert.strictEqual(calls.meshes[0][0].layers.length, 1);
   assert.strictEqual(calls.meshes[0][0].layers[0].name, "test.dscalar.nii");
+
+  // Verify an image-only scene clears the canvas and shows the first image
+  const viewer = elements["image-viewer"];
+  const img = elements["image-viewer-img"];
+  await context.applySceneSpec({
+    scene_id: "s1",
+    images: [
+      { artifact_uri: "/tmp/a.png", name: "a.png" },
+      { artifact_uri: "/tmp/b.png", name: "b.png" }
+    ]
+  });
+  assert.strictEqual(viewer.style.display, "block");
+  assert(img.src.includes("a.png") && img.src.endsWith("&v=s1"));
+  assert.strictEqual(mockNv.meshes.length, 0);
+  context.stepImage(-1);
+  assert(img.src.includes("b.png"));
+  context.removeImage(1);
+  assert(img.src.includes("a.png"));
+
+  // Verify opening a volume afterwards hides the image
+  await context.applySceneSpec({
+    scene_id: "s2",
+    volumes: [{ artifact_uri: "/tmp/t1.nii.gz", name: "t1.nii.gz" }]
+  });
+  assert.strictEqual(viewer.style.display, "none");
+  assert.strictEqual(mockNv.volumes.length, 1);
 
   // Verify jumpToMNI moves crosshair
   context.jumpToMNI(-24, -2, -20, false);

@@ -30,6 +30,7 @@ from nvis.schemas import (
     NeuroHeaderInfo,
     NiiVueLayerSpec,
     NiiVueSceneSpec,
+    SceneImageSpec,
     SurfaceOverlaySpec,
 )
 from nvis.server import (
@@ -68,6 +69,7 @@ __all__: list[str] = [
     "NiiVueSceneSpec",
     "PurePNGWriter",
     "SSHControlMasterPool",
+    "SceneImageSpec",
     "SurfaceOverlaySpec",
     "ThemeRegistry",
     "__version__",

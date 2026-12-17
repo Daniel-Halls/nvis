@@ -22,7 +22,7 @@
       </div>
       <div class="brand-text">
         <h1>nVIS</h1>
-        <span id="scene-title" title="Active Scene">Ready — Open NIfTI, CIFTI, GIfTI, or Tractography</span>
+        <span id="scene-title" title="Active Scene">Ready — Open NIfTI, CIFTI, GIfTI, Tractography, or PNG</span>
       </div>
     </div>
 
@@ -53,7 +53,7 @@
           </button>
         </div>
         <input type="file" id="browser-file-picker" style="display: none;" multiple
-          accept=".nii,.nii.gz,.nii.zst,.dscalar.nii,.dtseries.nii,.dlabel.nii,.gii,.surf.gii,.func.gii,.shape.gii,.label.gii,.mz3,.mgh,.mgz,.dcm,.ima,.nrrd,.nhdr,.img,.hdr,.vtk,.vtp,.stl,.obj,.ply,.tck,.trk,.trx,.gz"
+          accept=".nii,.nii.gz,.nii.zst,.dscalar.nii,.dtseries.nii,.dlabel.nii,.gii,.surf.gii,.func.gii,.shape.gii,.label.gii,.mz3,.mgh,.mgz,.dcm,.ima,.nrrd,.nhdr,.img,.hdr,.vtk,.vtp,.stl,.obj,.ply,.tck,.trk,.trx,.gz,.png"
           onchange="handleBrowserFileSelected(event)">
       </div>
 
@@ -169,6 +169,25 @@
     <main id="canvas-container" class="canvas-container">
       <canvas id="gl"></canvas>
 
+      <div id="image-viewer" class="image-viewer" style="display: none;">
+        <div id="image-viewer-stage" class="image-viewer-stage">
+          <img id="image-viewer-img" alt="" draggable="false">
+        </div>
+        <div id="image-viewer-error" class="image-viewer-error" style="display: none;"></div>
+        <div class="image-viewer-bar">
+          <div id="image-viewer-nav" class="image-viewer-nav">
+            <button class="mini-btn" onclick="stepImage(-1)" title="Previous image (←)">&lsaquo;</button>
+            <span id="image-viewer-count"></span>
+            <button class="mini-btn" onclick="stepImage(1)" title="Next image (→)">&rsaquo;</button>
+          </div>
+          <span id="image-viewer-name" class="layer-name"></span>
+          <span id="image-viewer-info"></span>
+          <button class="mini-btn" onclick="fitImage()" title="Fit to window (double-click)">Fit</button>
+          <button class="mini-btn" onclick="showImageActualSize()" title="Actual size">100%</button>
+          <button class="mini-btn" onclick="hideImageViewer()" title="Hide image">&times;</button>
+        </div>
+      </div>
+
       <div id="cifti-banner" class="floating-banner" style="display: none;">
         <span id="cifti-banner-msg"></span>
         <div class="banner-actions">
@@ -183,7 +202,7 @@
       </div>
 
       <div id="controls-hint" class="controls-hint">
-        Left-drag: Slice / Rotate &bull; Right-drag: Window / Zoom &bull; Scroll: Slice &bull; Drop NIfTI/CIFTI/GIfTI
+        Left-drag: Slice / Rotate &bull; Right-drag: Window / Zoom &bull; Scroll: Slice &bull; Drop NIfTI/CIFTI/GIfTI/PNG
       </div>
     </main>
 
@@ -328,7 +347,7 @@
       <div class="modal-header">
         <div class="modal-title">
           <h3 id="modal-explorer-heading">File Explorer — localhost</h3>
-          <span id="modal-explorer-subtitle" class="modal-subtitle">Browse NIfTI, CIFTI, GIfTI surfaces, and tractography</span>
+          <span id="modal-explorer-subtitle" class="modal-subtitle">Browse NIfTI, CIFTI, GIfTI surfaces, tractography, and PNG images</span>
         </div>
         <button class="close-btn" onclick="closeFileExplorerModal()" title="Close">&times;</button>
       </div>
@@ -364,11 +383,12 @@
           placeholder="Filter files (e.g. sub-01, .nii.gz, .dscalar.nii, .surf.gii)"
           oninput="renderFsEntries()">
         <select id="fs-kind-filter" class="compact-select" onchange="renderFsEntries()">
-          <option value="neuro">All Neuro</option>
+          <option value="neuro">All Supported</option>
           <option value="volume">Volumes (NIfTI)</option>
           <option value="cifti">CIFTI / Overlays</option>
           <option value="surface">Surfaces (GIfTI/MZ3)</option>
           <option value="tractography">Tractography</option>
+          <option value="image">Images (PNG)</option>
           <option value="all">All Files</option>
         </select>
       </div>
@@ -388,7 +408,7 @@
           <tbody id="fs-entries-body"></tbody>
         </table>
         <div id="fs-empty-msg" class="fs-empty-state" style="display: none;">
-          No matching neuroimaging files found in this folder.
+          No matching files found in this folder.
         </div>
       </div>
 

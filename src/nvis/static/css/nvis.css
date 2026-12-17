@@ -399,6 +399,12 @@ body {
   border: 1px solid color-mix(in srgb, var(--nvis-warning) 40%, transparent);
 }
 
+.badge-image {
+  background: color-mix(in srgb, var(--nvis-secondary) 18%, transparent);
+  color: var(--nvis-secondary);
+  border: 1px solid color-mix(in srgb, var(--nvis-secondary) 40%, transparent);
+}
+
 .badge-dir {
   background: var(--nvis-surface-elevated);
   color: var(--nvis-muted);
@@ -496,6 +502,72 @@ canvas {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+/* 2D Image Viewer */
+.image-viewer {
+  position: absolute;
+  inset: 0;
+  background: var(--nvis-bg);
+  z-index: 10;
+}
+
+.image-viewer-stage {
+  position: absolute;
+  inset: 0 0 36px 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.image-viewer-stage:active {
+  cursor: grabbing;
+}
+
+/* White backing keeps dark text legible in figures with transparency */
+.image-viewer-stage img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  background: #fff;
+  user-select: none;
+}
+
+.image-viewer-error {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--nvis-error);
+  font-size: 0.8rem;
+}
+
+.image-viewer-bar {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--nvis-panel);
+  border-top: 1px solid var(--nvis-border);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--nvis-secondary);
+}
+
+.image-viewer-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.canvas-container.showing-image .hud,
+.canvas-container.showing-image .controls-hint {
+  display: none;
 }
 
 .floating-banner {

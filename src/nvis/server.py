@@ -29,6 +29,7 @@ from nvis.schemas import (
     NeuroHeaderInfo,
     NiiVueLayerSpec,
     NiiVueSceneSpec,
+    SceneImageSpec,
     SurfaceOverlaySpec,
 )
 from nvis.themes import ThemeRegistry
@@ -974,7 +975,8 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         file_path: Path
             Resolved local asset path.
         asset_kind: str
-            Asset kind ('volume', 'surface', 'cifti', 'tractography', 'other').
+            Asset kind ('volume', 'surface', 'cifti', 'tractography', 'image',
+            'other').
         host: str
             Source host label.
         display_name: str
@@ -1001,6 +1003,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
         tracts: list[str] = (
             list(existing.tractography_uris) if existing else []
         )
+        images: list[SceneImageSpec] = list(existing.images) if existing else []
         slice_type = existing.slice_type if existing else "multiplanar"
 
         if asset_kind == "surface":
@@ -1053,6 +1056,10 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             tracts.append(str(file_path))
             if not volumes:
                 slice_type = "render3d"
+        elif asset_kind == "image":
+            images.append(
+                SceneImageSpec(artifact_uri=str(file_path), name=display_name)
+            )
         else:
             is_overlay_vol: bool = len(volumes) > 0
             volumes.append(
@@ -1078,6 +1085,7 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             volumes=volumes,
             meshes=meshes,
             tractography_uris=tracts,
+            images=images,
             slice_type=slice_type,
         )
         return scene
@@ -1119,7 +1127,11 @@ class NVisBridgeHandler(BaseHTTPRequestHandler):
             self.send_error(500, "Unable to stat file")
             return
 
-        mime_type: str = "application/octet-stream"
+        mime_type: str = (
+            "image/png"
+            if local_file.suffix.lower() == ".png"
+            else "application/octet-stream"
+        )
         cors_origin: str = self._get_cors_origin()
         range_hdr: str | None = self.headers.get("Range")
 
@@ -1480,6 +1492,7 @@ class NVisServer:
         meshes: list[NiiVueLayerSpec] = []
         pending_cifti: list[Path] = []
         tracts: list[str] = []
+        images: list[SceneImageSpec] = []
         all_names: list[str] = []
 
         for surf_item in surfaces or []:
@@ -1511,6 +1524,8 @@ class NVisServer:
                 pending_cifti.append(p)
             elif kind == "tractography":
                 tracts.append(str(p))
+            elif kind == "image":
+                images.append(SceneImageSpec(artifact_uri=str(p), name=p.name))
             else:
                 is_extra: bool = len(volumes) > 0
                 volumes.append(
@@ -1539,6 +1554,10 @@ class NVisServer:
                 )
             elif ov_kind == "tractography":
                 tracts.append(str(ov_p))
+            elif ov_kind == "image":
+                images.append(
+                    SceneImageSpec(artifact_uri=str(ov_p), name=ov_p.name)
+                )
             else:
                 volumes.append(
                     NiiVueLayerSpec(
@@ -1601,6 +1620,7 @@ class NVisServer:
             volumes=volumes,
             meshes=meshes,
             tractography_uris=tracts,
+            images=images,
             crosshair_mni=crosshair_mni,
             slice_type=resolved_slice,
         )

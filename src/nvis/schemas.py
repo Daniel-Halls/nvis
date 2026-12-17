@@ -219,6 +219,31 @@ class NiiVueLayerSpec(BaseModel):
         return self
 
 
+class SceneImageSpec(BaseModel):
+    """Specification of a 2D image (PNG) shown alongside a scene.
+
+    Parameters
+    ------------
+    artifact_uri: str
+        Local path, staged path, or HTTP URL pointing to the image.
+    name: str | None
+        Optional display filename override. Defaults to None.
+
+    Returns
+    --------
+        SceneImageSpec: SceneImageSpec instance
+            Constructed image specification model.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_uri: str = Field(..., description="Local path or URL for the image")
+    name: str | None = Field(
+        default=None,
+        description="Optional display name override",
+    )
+
+
 class NiiVueSceneSpec(BaseModel):
     """Declarative scene manifest rendered by the nVIS WebGL2 visualizer.
 
@@ -235,6 +260,8 @@ class NiiVueSceneSpec(BaseModel):
         Defaults to empty list.
     tractography_uris: list[str]
         List of streamline tractography URIs. Defaults to empty list.
+    images: list[SceneImageSpec]
+        2D images (PNG) shown in the image viewer. Defaults to empty list.
     crosshair_mni: tuple[float, float, float]
         Initial crosshair coordinates in MNI space (x, y, z).
         Defaults to (0.0, 0.0, 0.0).
@@ -276,6 +303,10 @@ class NiiVueSceneSpec(BaseModel):
         default_factory=list,
         description="Tractography streamline URIs",
     )
+    images: list[SceneImageSpec] = Field(
+        default_factory=list,
+        description="2D images (PNG) shown in the image viewer",
+    )
     crosshair_mni: tuple[float, float, float] = Field(
         default=(0.0, 0.0, 0.0),
         description="Initial crosshair MNI coordinates (x, y, z)",
@@ -316,7 +347,7 @@ class NeuroHeaderInfo(BaseModel):
         File basename.
     file_format: str
         Detected format (NIfTI-1, NIfTI-2, CIFTI-2, GIfTI, Mesh, Tractography).
-    asset_kind: Literal["volume", "surface", "cifti", "tractography", "other"]
+    asset_kind: Literal["volume", "surface", "cifti", "tractography", "image", "other"]
         High-level visualization classification.
     size_bytes: int
         File size in bytes.
@@ -355,7 +386,7 @@ class NeuroHeaderInfo(BaseModel):
     filename: str = Field(..., description="Filename")
     file_format: str = Field(..., description="Detected neuroimaging format")
     asset_kind: Literal[
-        "volume", "surface", "cifti", "tractography", "other"
+        "volume", "surface", "cifti", "tractography", "image", "other"
     ] = Field(..., description="Asset visualization category")
     size_bytes: int = Field(..., ge=0, description="File size in bytes")
     shape: list[int] = Field(
@@ -395,5 +426,6 @@ __all__: list[str] = [
     "NeuroHeaderInfo",
     "NiiVueLayerSpec",
     "NiiVueSceneSpec",
+    "SceneImageSpec",
     "SurfaceOverlaySpec",
 ]

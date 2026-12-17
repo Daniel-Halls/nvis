@@ -61,6 +61,8 @@ const SURFACE_EXTS = [
 
 const TRACT_EXTS = [".tck", ".trk", ".trx", ".fib", ".tt.gz"];
 
+const IMAGE_EXTS = [".png"];
+
 const DEFAULT_SURFACE_TEMPLATES = {
   L: "https://niivue.github.io/niivue-demo-images/lh.pial",
   R: "https://niivue.github.io/niivue-demo-images/rh.pial",
@@ -90,6 +92,9 @@ let latestLookupResult = null;
 let liveLookupTimer = null;
 let loadedHeaders = [];
 let loadedMeshesMeta = [];
+let loadedImages = [];
+let activeImageIdx = -1;
+const imageView = { x: 0, y: 0, scale: 1, fitted: true };
 let play4DTimer = null;
 let current4DFrame = 0;
 let max4DFrames = 1;
@@ -106,6 +111,7 @@ function classifyFileName(fileName) {
   if (CIFTI_EXTS.some((ext) => lower.endsWith(ext))) return "cifti";
   if (TRACT_EXTS.some((ext) => lower.endsWith(ext))) return "tractography";
   if (SURFACE_EXTS.some((ext) => lower.endsWith(ext))) return "surface";
+  if (IMAGE_EXTS.some((ext) => lower.endsWith(ext))) return "image";
   return "volume";
 }
 
@@ -177,6 +183,7 @@ async function initNiiVue() {
   await nv.attachTo("gl");
   setViewMode("multi");
   setupDragAndDrop();
+  setupImageViewer();
 
   await Promise.allSettled([
     loadAvailableHosts(),
@@ -533,6 +540,7 @@ async function loadEntriesIntoNiiVue(entries, mode = "replace") {
   const volumeItems = [];
   const meshItems = [];
   const ciftiItems = [];
+  const imageItems = [];
 
   normalized.forEach((item) => {
     const kind = item.asset_kind || classifyFileName(item.name);
@@ -540,10 +548,21 @@ async function loadEntriesIntoNiiVue(entries, mode = "replace") {
       meshItems.push(item);
     } else if (kind === "cifti") {
       ciftiItems.push(item);
+    } else if (kind === "image") {
+      imageItems.push(item);
     } else {
       volumeItems.push(item);
     }
   });
+
+  // 0. Show 2D images; an image-only scene replaces whatever was on the canvas
+  if (mode === "overlay") {
+    if (imageItems.length > 0) setImages([...loadedImages, ...imageItems], loadedImages.length);
+    else hideImageViewer();
+  } else {
+    setImages(imageItems);
+    if (imageItems.length === normalized.length) await clearCanvasLayers();
+  }
 
   // 1. Load Volumetric Layers (NIfTI / MGZ / NRRD / DICOM)
   if (volumeItems.length > 0) {
@@ -658,8 +677,7 @@ async function attachCiftiOverlays(ciftiItems) {
   }
 }
 
-async function clearScene() {
-  if (!nv) return;
+async function clearCanvasLayers() {
   try {
     if (typeof nv.loadVolumes === "function") await nv.loadVolumes([]);
     if (typeof nv.loadMeshes === "function") await nv.loadMeshes([]);
@@ -667,14 +685,165 @@ async function clearScene() {
     // Ignore clear exceptions
   }
   loadedMeshesMeta = [];
-  loadedHeaders = [];
   hideCiftiBanner();
+}
+
+async function clearScene() {
+  if (!nv) return;
+  await clearCanvasLayers();
+  setImages([]);
+  loadedHeaders = [];
   suppressedBackendSceneId = lastBackendSceneId;
   currentSceneId = "cleared_" + Date.now();
   setElementText("scene-title", "Scene cleared — Open NIfTI, CIFTI, or GIfTI");
   updateLayerUI();
   update4DScrubberState();
   renderHeaderInspector();
+}
+
+// ---------------------------------------------------------------------------
+// 2D Image Viewer (PNG)
+// ---------------------------------------------------------------------------
+function setImages(images, showIdx = 0) {
+  const keptUrls = new Set(images.map((im) => im.url));
+  loadedImages.forEach((im) => {
+    if (im.url.startsWith("blob:") && !keptUrls.has(im.url)) URL.revokeObjectURL(im.url);
+  });
+  loadedImages = images;
+  if (images.length > 0) showImage(showIdx);
+  else hideImageViewer();
+}
+
+function showImage(idx) {
+  const image = loadedImages[idx];
+  const viewer = document.getElementById("image-viewer");
+  const img = document.getElementById("image-viewer-img");
+  if (!image || !viewer || !img) return;
+  activeImageIdx = idx;
+
+  const errorBox = document.getElementById("image-viewer-error");
+  if (errorBox) errorBox.style.display = "none";
+  img.style.visibility = "hidden";
+  img.onload = () => {
+    img.style.visibility = "visible";
+    fitImage();
+  };
+  img.onerror = () => {
+    setElementText("image-viewer-info", "");
+    if (errorBox) {
+      errorBox.textContent = `Could not display "${image.name}". It may be incomplete or not a valid PNG.`;
+      errorBox.style.display = "block";
+    }
+  };
+  img.src = image.url;
+
+  setElementText("image-viewer-name", image.name);
+  setElementText("image-viewer-count", `${idx + 1} / ${loadedImages.length}`);
+  const nav = document.getElementById("image-viewer-nav");
+  if (nav) nav.style.display = loadedImages.length > 1 ? "flex" : "none";
+  viewer.style.display = "block";
+  const container = document.getElementById("canvas-container");
+  if (container) container.classList.add("showing-image");
+}
+
+function hideImageViewer() {
+  activeImageIdx = -1;
+  const viewer = document.getElementById("image-viewer");
+  if (viewer) viewer.style.display = "none";
+  const container = document.getElementById("canvas-container");
+  if (container) container.classList.remove("showing-image");
+}
+
+function stepImage(delta) {
+  const count = loadedImages.length;
+  if (activeImageIdx < 0 || count < 2) return;
+  showImage((activeImageIdx + delta + count) % count);
+}
+
+function removeImage(idx) {
+  const wasHidden = activeImageIdx < 0;
+  const remaining = loadedImages.filter((_, i) => i !== idx);
+  const nextIdx = activeImageIdx > idx ? activeImageIdx - 1 : activeImageIdx;
+  setImages(remaining, Math.max(0, Math.min(nextIdx, remaining.length - 1)));
+  if (wasHidden) hideImageViewer();
+  updateLayerUI();
+}
+
+function applyImageTransform() {
+  const img = document.getElementById("image-viewer-img");
+  if (!img) return;
+  const { x, y, scale } = imageView;
+  img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+  setElementText(
+    "image-viewer-info",
+    `${img.naturalWidth} × ${img.naturalHeight} px • ${Math.round(scale * 100)}%`
+  );
+}
+
+function centreImageAtScale(scale) {
+  const stage = document.getElementById("image-viewer-stage");
+  const img = document.getElementById("image-viewer-img");
+  if (!stage || !img || !img.naturalWidth) return;
+  imageView.scale = scale;
+  imageView.x = (stage.clientWidth - img.naturalWidth * scale) / 2;
+  imageView.y = (stage.clientHeight - img.naturalHeight * scale) / 2;
+  applyImageTransform();
+}
+
+function fitImage() {
+  const stage = document.getElementById("image-viewer-stage");
+  const img = document.getElementById("image-viewer-img");
+  if (!stage || !stage.clientWidth || !img || !img.naturalWidth) return;
+  imageView.fitted = true;
+  centreImageAtScale(Math.min(
+    stage.clientWidth / img.naturalWidth,
+    stage.clientHeight / img.naturalHeight
+  ));
+}
+
+function showImageActualSize() {
+  imageView.fitted = false;
+  centreImageAtScale(1);
+}
+
+function zoomImageAt(px, py, factor) {
+  const next = Math.min(40, Math.max(0.02, imageView.scale * factor));
+  const ratio = next / imageView.scale;
+  imageView.x = px - (px - imageView.x) * ratio;
+  imageView.y = py - (py - imageView.y) * ratio;
+  imageView.scale = next;
+  imageView.fitted = false;
+  applyImageTransform();
+}
+
+function setupImageViewer() {
+  const stage = document.getElementById("image-viewer-stage");
+  if (!stage) return;
+  let drag = null;
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = stage.getBoundingClientRect();
+    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.002));
+  }, { passive: false });
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX - imageView.x, y: e.clientY - imageView.y };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    imageView.x = e.clientX - drag.x;
+    imageView.y = e.clientY - drag.y;
+    imageView.fitted = false;
+    applyImageTransform();
+  });
+  const endDrag = () => { drag = null; };
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+  stage.addEventListener("dblclick", fitImage);
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => { if (imageView.fitted) fitImage(); }).observe(stage);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -746,19 +915,34 @@ function updateLayerUI() {
 
   const vols = (nv && nv.volumes) ? nv.volumes : [];
   const meshes = (nv && nv.meshes) ? nv.meshes : [];
-  const totalLayers = vols.length + meshes.length;
+  const totalLayers = vols.length + meshes.length + loadedImages.length;
   setElementText("hud-layers", totalLayers);
 
   if (totalLayers === 0) {
     container.innerHTML = `
       <div class="empty-panel-hint">
         No files loaded yet.<br>
-        Open a <strong>NIfTI</strong>, <strong>CIFTI</strong> (<code>.dscalar.nii</code>, <code>.dtseries.nii</code>, <code>.dlabel.nii</code>), <strong>GIfTI</strong> (<code>.surf.gii</code>), or drag &amp; drop files onto the canvas.
+        Open a <strong>NIfTI</strong>, <strong>CIFTI</strong> (<code>.dscalar.nii</code>, <code>.dtseries.nii</code>, <code>.dlabel.nii</code>), <strong>GIfTI</strong> (<code>.surf.gii</code>), <strong>PNG</strong>, or drag &amp; drop files onto the canvas.
       </div>`;
     return;
   }
 
   container.innerHTML = "";
+
+  // Render 2D Image Cards
+  loadedImages.forEach((image, idx) => {
+    const card = document.createElement("div");
+    card.className = "layer-card";
+    card.innerHTML = `
+      <div class="layer-card-header">
+        <span class="layer-badge badge-image">PNG</span>
+        <span class="layer-name" title="${escapeHtml(image.name)}">${escapeHtml(image.name)}</span>
+        <button class="mini-btn" onclick="showImage(${idx})" title="Show image">Show</button>
+        <button class="mini-btn" onclick="removeImage(${idx})" title="Remove image">&times;</button>
+      </div>
+    `;
+    container.appendChild(card);
+  });
 
   // Render Volume Layer Cards
   vols.forEach((vol, idx) => {
@@ -1101,6 +1285,19 @@ async function applySceneSpec(scene) {
     });
   });
 
+  (scene.images || []).forEach((im) => {
+    const fName = im.name || im.artifact_uri.split("/").pop().split("\\").pop() || "image.png";
+    const isRemoteUrl = /^https?:\/\//i.test(im.artifact_uri);
+    // Version local URLs by scene so a regenerated PNG is never shown from cache
+    const version = isRemoteUrl ? "" : `&v=${encodeURIComponent(scene.scene_id)}`;
+    entries.push({
+      url: makeFileApiUrl(im.artifact_uri, fName) + version,
+      name: fName,
+      asset_kind: "image"
+    });
+    if (!isRemoteUrl) headerUris.push(im.artifact_uri);
+  });
+
   if (entries.length > 0) {
     await loadEntriesIntoNiiVue(entries, "replace");
   }
@@ -1401,7 +1598,11 @@ function renderHeaderInspector() {
   loadedHeaders.forEach((h) => {
     const card = document.createElement("div");
     card.className = "header-card";
-    const rows = [
+    const rows = h.asset_kind === "image" ? [
+      ["Format", h.file_format],
+      ["Pixels", (h.shape && h.shape.length) ? h.shape.join(" × ") : "--"],
+      ["Colour", h.datatype || "--"]
+    ] : [
       ["Format", h.file_format],
       ["Asset Kind", h.asset_kind],
       ["Dimensions", (h.shape && h.shape.length) ? h.shape.join(" × ") : "--"],
@@ -1632,6 +1833,7 @@ function renderFsEntries() {
       cifti: `<span class="layer-badge badge-cifti">CIFTI</span>`,
       surface: `<span class="layer-badge badge-surf">SURF</span>`,
       tractography: `<span class="layer-badge badge-tract">TRACT</span>`,
+      image: `<span class="layer-badge badge-image">PNG</span>`,
       other: ""
     };
 
@@ -1714,13 +1916,13 @@ async function openSystemFileDialog() {
       const selected = await tauriOpen({
         directory: false,
         multiple: false,
-        title: "Select Neuroimaging File (NIfTI, CIFTI, GIfTI, Tractography)",
+        title: "Select File (NIfTI, CIFTI, GIfTI, Tractography, PNG)",
         filters: [{
           name: "Neuroimaging Files",
           extensions: [
             "nii", "gz", "zst", "gii", "mz3", "mgh", "mgz",
             "dcm", "ima", "nrrd", "nhdr", "img", "hdr",
-            "vtk", "vtp", "stl", "obj", "ply", "tck", "trk", "trx"
+            "vtk", "vtp", "stl", "obj", "ply", "tck", "trk", "trx", "png"
           ]
         }]
       });
@@ -1765,6 +1967,8 @@ async function applyOpenedResponse(data) {
     suppressedBackendSceneId = null;
     currentSceneId = data.scene.scene_id;
     await applySceneSpec(data.scene);
+    if (data.asset_kind === "image") showImage(loadedImages.length - 1);
+    else hideImageViewer();
     if (data.asset_kind === "cifti" && data.companion_surfaces && data.companion_surfaces.length > 0) {
       const surfNames = data.companion_surfaces.map((s) => s.split("/").pop()).join(", ");
       showCiftiBanner(`Auto-paired CIFTI/overlay with local surface(s): ${surfNames}`);
@@ -1791,8 +1995,9 @@ async function handleLocalFiles(files, mode = "replace") {
   try {
     const entries = files.map((file, idx) => {
       const blobUrl = URL.createObjectURL(file);
-      createdUrls.push(blobUrl);
       const kind = classifyFileName(file.name);
+      // Image URLs stay live for the viewer; setImages revokes them when replaced
+      if (kind !== "image") createdUrls.push(blobUrl);
       return {
         url: blobUrl,
         name: file.name,
@@ -1876,6 +2081,9 @@ window.addEventListener("keydown", (e) => {
     const modal = document.getElementById("file-explorer-modal");
     if (modal && modal.style.display !== "none") closeFileExplorerModal();
   }
+  const isTyping = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || "");
+  if (!isTyping && e.key === "ArrowLeft") stepImage(-1);
+  if (!isTyping && e.key === "ArrowRight") stepImage(1);
 });
 
 window.addEventListener("DOMContentLoaded", initNiiVue);
