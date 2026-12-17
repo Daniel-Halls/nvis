@@ -390,11 +390,6 @@ class FSLAtlasDatabaseBuilder:
             if header is not None
             else []
         )
-        chosen_img_rel: str = next(
-            (rel for rel in image_rels if "2mm" in rel),
-            image_rels[0] if image_rels else "",
-        )
-
         xml_labels: list[tuple[int, str, Voxel]] = []
         data_elem: ET.Element | None = root.find("data")
         if data_elem is not None:
@@ -411,11 +406,46 @@ class FSLAtlasDatabaseBuilder:
                 )
                 xml_labels.append((idx_val, label_text, voxel))
 
-        centres = self._locate_labels(atlas_type, image_rels, xml_labels)
+        # Volume n of a probabilistic image is label n. Striatum-Connectivity-3sub
+        # breaks this: it lists the 7-target image but has 3 labels. FSL builds
+        # it by giving each voxel its most likely of five targets, then merging
+        # rostral-motor, caudal-motor and parietal into "sensorimotor", so only
+        # the discrete summary image holds its regions.
+        # https://fsl.fmrib.ox.ac.uk/fsl/docs/other/striatumconn.html
+        # Tziortzi et al. (2014), https://doi.org/10.1093/cercor/bhs397
+        value_offset: int = 0
+        if (
+            atlas_type != "Label"
+            and image_rels
+            and NiftiImage.open(self._image_path(image_rels[0])).num_vols
+            > len(xml_labels)
+        ):
+            image_rels = [
+                rel.strip()
+                for img in root.findall("header/images")
+                if (rel := img.findtext("summaryimagefile"))
+            ]
+            if not image_rels:
+                raise ValueError(
+                    f"More volumes than labels and no summary image: {xml_path}"
+                )
+            atlas_type = "Label"
+            # Summary images store label index + 1 (see fsl.data.atlases in fslpy).
+            value_offset = 1
+
+        chosen_img_rel: str = next(
+            (rel for rel in image_rels if "2mm" in rel),
+            image_rels[0] if image_rels else "",
+        )
+        centres = self._locate_labels(
+            atlas_type,
+            image_rels,
+            [(idx + value_offset, text, voxel) for idx, text, voxel in xml_labels],
+        )
         labels_data: list[tuple[int, str, float, float, float]] = [
-            (idx, text, *centres[idx])
+            (idx, text, *centres[idx + value_offset])
             for idx, text, _ in xml_labels
-            if idx in centres
+            if idx + value_offset in centres
         ]
 
         return {
@@ -424,6 +454,7 @@ class FSLAtlasDatabaseBuilder:
             "name": raw_name,
             "atlas_type": atlas_type,
             "image_rel": chosen_img_rel,
+            "value_offset": value_offset,
             "labels": labels_data,
         }
 
@@ -508,7 +539,7 @@ class FSLAtlasDatabaseBuilder:
         return recorded
 
     def _ingest_2mm_discrete_labels(
-        self, atlas_id: int, raw_bytes: bytes, dt: int
+        self, atlas_id: int, raw_bytes: bytes, dt: int, value_offset: int
     ) -> int:
         """Ingest 2mm discrete label atlas (uint8, int16, or float32).
 
@@ -520,6 +551,8 @@ class FSLAtlasDatabaseBuilder:
             Raw uncompressed NIfTI bytes.
         dt: int
             NIfTI datatype code.
+        value_offset: int
+            Amount by which voxel values exceed label indices.
 
         Returns
         --------
@@ -550,13 +583,13 @@ class FSLAtlasDatabaseBuilder:
                             self._voxel_coords_to_id(i, j, k),
                             atlas_id,
                             100,
-                            label_idx,
+                            label_idx - value_offset,
                         )
                         recorded += 1
         return recorded
 
     def _ingest_1mm_discrete_labels(
-        self, atlas_id: int, raw_bytes: bytes
+        self, atlas_id: int, raw_bytes: bytes, value_offset: int
     ) -> int:
         """Ingest 1mm discrete label atlas sampled at 2mm grid centers.
 
@@ -566,6 +599,8 @@ class FSLAtlasDatabaseBuilder:
             Atlas identifier.
         raw_bytes: bytes
             Raw uncompressed NIfTI bytes.
+        value_offset: int
+            Amount by which voxel values exceed label indices.
 
         Returns
         --------
@@ -589,7 +624,7 @@ class FSLAtlasDatabaseBuilder:
                             self._voxel_coords_to_id(i, j, k),
                             atlas_id,
                             100,
-                            lbl,
+                            lbl - value_offset,
                         )
                         recorded += 1
         return recorded
@@ -813,11 +848,15 @@ class FSLAtlasDatabaseBuilder:
             if "0.5mm" in str(nii_path):
                 self._ingest_05mm_probabilistic(atlas_id, raw_data, num_vols)
             elif "1mm" in str(nii_path) and meta["atlas_type"] == "Label":
-                self._ingest_1mm_discrete_labels(atlas_id, raw_data)
+                self._ingest_1mm_discrete_labels(
+                    atlas_id, raw_data, meta["value_offset"]
+                )
             elif "1mm" in str(nii_path):
                 self._ingest_1mm_probabilistic(atlas_id, raw_data, num_vols)
             elif meta["atlas_type"] == "Label":
-                self._ingest_2mm_discrete_labels(atlas_id, raw_data, dt)
+                self._ingest_2mm_discrete_labels(
+                    atlas_id, raw_data, dt, meta["value_offset"]
+                )
             else:
                 self._ingest_2mm_probabilistic(atlas_id, raw_data, num_vols)
 

@@ -1,4 +1,4 @@
-"""Tests for region centres written by the FSL atlas database builder."""
+"""Tests for regions and centres written by the FSL atlas database builder."""
 
 import array
 import gzip
@@ -74,10 +74,17 @@ def _write_xml(
     atlas_type: str,
     resolutions: tuple[int, ...],
     labels: list[tuple[int, str, tuple[int, int, int]]],
+    summary: bool = False,
 ) -> None:
     """Write an atlas XML listing its images in the given order."""
     images = "".join(
-        f"<images><imagefile>/{name}/{name}-{mm}mm</imagefile></images>"
+        f"<images><imagefile>/{name}/{name}-{mm}mm</imagefile>"
+        + (
+            f"<summaryimagefile>/{name}/{name}-summary-{mm}mm</summaryimagefile>"
+            if summary
+            else ""
+        )
+        + "</images>"
         for mm in resolutions
     )
     rows = "".join(
@@ -156,6 +163,89 @@ def test_placeholder_and_misplaced_centres(tmp_path: Path) -> None:
         "region misplaced": AMYGDALA,
         "region only in 1 mm image": PRECUNEUS,
     }
+
+
+def test_shared_image_with_extra_volumes_uses_summary(tmp_path: Path) -> None:
+    """An atlas with fewer labels than volumes is read from its summary image.
+
+    Striatum-Connectivity-3sub lists the 7-target probability image, so reading
+    its volumes as labels gives wrong names and unnamed regions.
+    """
+    merged = (12, 20, 0)
+    for mm in (1, 2):
+        _write_image(
+            tmp_path / "Demo" / f"Demo-{mm}mm.nii.gz",
+            mm,
+            [{AMYGDALA: 80}, {PRECUNEUS: 60}, {AMYGDALA: 10}, {merged: 70}],
+        )
+        _write_image(
+            tmp_path / "Demo" / f"Demo-summary-{mm}mm.nii.gz",
+            mm,
+            [{AMYGDALA: 1, PRECUNEUS: 2, merged: 3}],
+        )
+    _write_xml(
+        tmp_path,
+        "Demo",
+        "Probabilistic",
+        (1, 2),
+        [
+            (0, "region limbic", _to_voxel(AMYGDALA, 1)),
+            (1, "region executive", _to_voxel(PRECUNEUS, 1)),
+            (2, "region sensorimotor", _to_voxel(merged, 1)),
+        ],
+        summary=True,
+    )
+
+    db_path = tmp_path / "out.db"
+    assert _centres(tmp_path, db_path) == {
+        "region limbic": AMYGDALA,
+        "region executive": PRECUNEUS,
+        "region sensorimotor": merged,
+    }
+    client = FSLAtlasClient(db_path=db_path)
+    for index, (name, centre) in enumerate(
+        [
+            ("region limbic", AMYGDALA),
+            ("region executive", PRECUNEUS),
+            ("region sensorimotor", merged),
+        ]
+    ):
+        hits = client.query_coordinate(*centre).hits
+        assert [(h.label_index, h.region_name, h.atlas_type) for h in hits] == [
+            (index, name, "Label")
+        ]
+
+
+def test_anatomical_name_leads_striatal_connectivity_class(tmp_path: Path) -> None:
+    """At a tie the headline is the anatomical region, not the 3-region class."""
+    for name in ("Striatum-Connectivity-3sub", "Striatum-Structural"):
+        _write_image(tmp_path / name / f"{name}-2mm.nii.gz", 2, [{AMYGDALA: 1}])
+        _write_xml(
+            tmp_path, name, "Label", (2,), [(1, name, _to_voxel(AMYGDALA, 2))]
+        )
+    db_path = tmp_path / "out.db"
+    _load_builder().FSLAtlasDatabaseBuilder(tmp_path, db_path).build()
+    hits = FSLAtlasClient(db_path=db_path).query_coordinate(*AMYGDALA).hits
+    assert [h.region_name for h in hits] == [
+        "Striatum-Structural",
+        "Striatum-Connectivity-3sub",
+    ]
+
+
+def test_extra_volumes_without_summary_is_an_error(tmp_path: Path) -> None:
+    """Volumes that cannot be matched to labels are never given wrong names."""
+    _write_image(
+        tmp_path / "Demo" / "Demo-2mm.nii.gz", 2, [{AMYGDALA: 80}, {PRECUNEUS: 60}]
+    )
+    _write_xml(
+        tmp_path,
+        "Demo",
+        "Probabilistic",
+        (2,),
+        [(0, "region", _to_voxel(AMYGDALA, 2))],
+    )
+    with pytest.raises(ValueError, match="no summary image"):
+        _centres(tmp_path, tmp_path / "out.db")
 
 
 def test_missing_image_keeps_existing_database(tmp_path: Path) -> None:
