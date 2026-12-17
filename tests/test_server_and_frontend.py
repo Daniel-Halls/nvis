@@ -411,6 +411,20 @@ async function main() {
   assert.strictEqual(viewer.style.display, "block");
   assert(img.src.includes("a.png") && img.src.endsWith("&v=s1"));
   assert.strictEqual(mockNv.meshes.length, 0);
+
+  // Verify zoom keys scale about the centre, 0 refits, and typing is ignored
+  const stage = elements["image-viewer-stage"];
+  Object.assign(stage, { clientWidth: 400, clientHeight: 200 });
+  Object.assign(img, { naturalWidth: 800, naturalHeight: 400 });
+  img.onload();
+  assert.strictEqual(img.style.transform, "translate(0px, 0px) scale(0.5)");
+  context.handleImageViewerKey({ key: "+", target: { tagName: "BODY" } });
+  assert.strictEqual(img.style.transform, "translate(-50px, -25px) scale(0.625)");
+  context.handleImageViewerKey({ key: "+", target: { tagName: "INPUT" } });
+  assert(img.style.transform.endsWith("scale(0.625)"));
+  context.handleImageViewerKey({ key: "0", target: { tagName: "BODY" } });
+  assert(img.style.transform.endsWith("scale(0.5)"));
+
   context.stepImage(-1);
   assert(img.src.includes("b.png"));
   context.removeImage(1);

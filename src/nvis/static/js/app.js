@@ -816,6 +816,21 @@ function zoomImageAt(px, py, factor) {
   applyImageTransform();
 }
 
+function zoomImageBy(factor) {
+  const stage = document.getElementById("image-viewer-stage");
+  if (stage) zoomImageAt(stage.clientWidth / 2, stage.clientHeight / 2, factor);
+}
+
+function handleImageViewerKey(e) {
+  if (activeImageIdx < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || "")) return;
+  if (e.key === "ArrowLeft") stepImage(-1);
+  else if (e.key === "ArrowRight") stepImage(1);
+  else if (e.key === "+" || e.key === "=") zoomImageBy(1.25);
+  else if (e.key === "-") zoomImageBy(0.8);
+  else if (e.key === "0") fitImage();
+}
+
 function setupImageViewer() {
   const stage = document.getElementById("image-viewer-stage");
   if (!stage) return;
@@ -823,8 +838,22 @@ function setupImageViewer() {
   stage.addEventListener("wheel", (e) => {
     e.preventDefault();
     const rect = stage.getBoundingClientRect();
-    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.002));
+    // Chromium reports a trackpad pinch as ctrl+wheel with much smaller deltas
+    const speed = e.ctrlKey ? 0.01 : 0.002;
+    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * speed));
   }, { passive: false });
+  // WebKit (the macOS desktop window) reports a pinch as gesture events instead
+  let lastGestureScale = 1;
+  stage.addEventListener("gesturestart", (e) => {
+    e.preventDefault();
+    lastGestureScale = 1;
+  });
+  stage.addEventListener("gesturechange", (e) => {
+    e.preventDefault();
+    const rect = stage.getBoundingClientRect();
+    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, e.scale / lastGestureScale);
+    lastGestureScale = e.scale;
+  });
   stage.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     drag = { x: e.clientX - imageView.x, y: e.clientY - imageView.y };
@@ -2081,9 +2110,7 @@ window.addEventListener("keydown", (e) => {
     const modal = document.getElementById("file-explorer-modal");
     if (modal && modal.style.display !== "none") closeFileExplorerModal();
   }
-  const isTyping = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || "");
-  if (!isTyping && e.key === "ArrowLeft") stepImage(-1);
-  if (!isTyping && e.key === "ArrowRight") stepImage(1);
+  handleImageViewerKey(e);
 });
 
 window.addEventListener("DOMContentLoaded", initNiiVue);

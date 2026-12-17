@@ -31,7 +31,7 @@ nvis view sub-01_T1w.nii.gz --overlay stat_zmap.nii.gz
 nvis view sub-01_L.midthickness.surf.gii --overlay sub-01_myelin.dscalar.nii
 nvis view sub-01_task-rest.dtseries.nii --surface L.inflated.surf.gii --surface R.inflated.surf.gii
 
-# Open PNG figures (QC reports, plots); use the arrow keys to step between them
+# Open PNG figures (QC reports, plots); arrow keys step between them, scroll, pinch or +/- zooms
 nvis view sub-01_qc.png sub-02_qc.png
 
 # Compare registration between two volumes (gray reference + red overlay)
