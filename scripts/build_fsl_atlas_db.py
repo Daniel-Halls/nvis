@@ -5,14 +5,153 @@ compiles a compact, zero-dependency sparse database (fsl_atlases.db) for nVIS.
 """
 
 import argparse
+import array
 import gzip
 import os
 import sqlite3
 import struct
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+Voxel = tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class NiftiImage:
+    """Geometry and storage details of an uncompressed-on-read NIfTI image.
+
+    Parameters
+    ------------
+    path: Path
+        Path to the .nii.gz file.
+    shape: tuple[int, int, int]
+        Spatial grid size.
+    num_vols: int
+        Number of 3D volumes.
+    typecode: str
+        Matching ``array`` module typecode.
+    data_offset: int
+        Byte offset of the first voxel.
+    affine: tuple[tuple[float, ...], ...]
+        First three rows of the voxel-to-MNI sform matrix.
+    """
+
+    TYPECODES = {2: "B", 4: "h", 8: "i", 16: "f"}
+
+    path: Path
+    shape: Voxel
+    num_vols: int
+    typecode: str
+    data_offset: int
+    affine: tuple[tuple[float, ...], ...]
+
+    @classmethod
+    def open(cls, path: Path) -> "NiftiImage":
+        """Read the header of a little-endian NIfTI-1 image.
+
+        Parameters
+        ------------
+        path: Path
+            Path to the .nii.gz file.
+
+        Returns
+        --------
+            NiftiImage: NiftiImage instance
+                Parsed image description.
+        """
+        with gzip.open(path, "rb") as f:
+            hdr: bytes = f.read(348)
+        dims = struct.unpack_from("<8h", hdr, 40)
+        datatype: int = struct.unpack_from("<h", hdr, 70)[0]
+        sform_code: int = struct.unpack_from("<h", hdr, 254)[0]
+        if sform_code <= 0 or datatype not in cls.TYPECODES:
+            raise ValueError(f"Unsupported NIfTI sform or datatype: {path}")
+        srow = struct.unpack_from("<12f", hdr, 280)
+        return cls(
+            path=path,
+            shape=(dims[1], dims[2], dims[3]),
+            num_vols=dims[4] if dims[0] >= 4 else 1,
+            typecode=cls.TYPECODES[datatype],
+            data_offset=int(struct.unpack_from("<f", hdr, 108)[0]),
+            affine=(srow[0:4], srow[4:8], srow[8:12]),
+        )
+
+    def iter_volumes(self) -> Iterator["array.array[Any]"]:
+        """Yield each 3D volume in turn, so 4D images are never held whole.
+
+        Parameters
+        ------------
+        None
+
+        Returns
+        --------
+            Iterator[array.array[Any]]: iterator object
+                Flat voxel arrays in NIfTI (x fastest) order.
+        """
+        size: int = self.shape[0] * self.shape[1] * self.shape[2]
+        with gzip.open(self.path, "rb") as f:
+            f.seek(self.data_offset)
+            for _ in range(self.num_vols):
+                volume = array.array(self.typecode)
+                volume.frombytes(f.read(size * volume.itemsize))
+                yield volume
+
+    def flat_index(self, voxel: Voxel) -> int | None:
+        """Return the flat array index of a voxel, or None if off the grid.
+
+        Parameters
+        ------------
+        voxel: tuple[int, int, int]
+            Voxel indices.
+
+        Returns
+        --------
+            int | None: integer or None
+                Flat index in NIfTI order.
+        """
+        if not all(0 <= v < n for v, n in zip(voxel, self.shape, strict=True)):
+            return None
+        nx, ny, _ = self.shape
+        return voxel[0] + nx * (voxel[1] + ny * voxel[2])
+
+    def voxel_at(self, flat: int) -> Voxel:
+        """Return the voxel indices of a flat array index.
+
+        Parameters
+        ------------
+        flat: int
+            Flat index in NIfTI order.
+
+        Returns
+        --------
+            tuple[int, int, int]: tuple of 3 integers
+                Voxel indices.
+        """
+        nx, ny, _ = self.shape
+        return (flat % nx, flat // nx % ny, flat // (nx * ny))
+
+    def voxel_to_mni(self, voxel: Voxel) -> tuple[float, float, float]:
+        """Convert voxel indices to MNI millimetres using the image's affine.
+
+        Parameters
+        ------------
+        voxel: tuple[int, int, int]
+            Voxel indices.
+
+        Returns
+        --------
+            tuple[float, float, float]: tuple of 3 floats
+                MNI (x, y, z) coordinates in millimetres.
+        """
+        x, y, z = (
+            round(r[0] * voxel[0] + r[1] * voxel[1] + r[2] * voxel[2] + r[3], 1)
+            for r in self.affine
+        )
+        return (x, y, z)
 
 
 class FSLAtlasDatabaseBuilder:
@@ -34,6 +173,8 @@ class FSLAtlasDatabaseBuilder:
     MNI_DIM1: int = 91
     MNI_DIM2: int = 109
     MNI_DIM3: int = 91
+
+    MIN_PROBABILITY: int = 5
 
     EXCLUDED_ATLAS_PREFIXES: tuple[str, ...] = (
         "XTRACT_MAC",
@@ -81,31 +222,131 @@ class FSLAtlasDatabaseBuilder:
         )
         return voxel_id
 
-    def _convert_label_voxel_to_mni(
-        self, vx: float, vy: float, vz: float, scale: float = 2.0
-    ) -> tuple[float, float, float]:
-        """Convert XML label voxel center of gravity to MNI millimeters.
+    def _central_voxel(
+        self, image: NiftiImage, members: list[tuple[int, float]]
+    ) -> Voxel:
+        """Find the voxel inside a region that best represents its centre.
+
+        The centre of gravity of a curved or hollow region can fall outside it,
+        so the nearest voxel from the upper half of the region's values is used.
 
         Parameters
         ------------
-        vx: float
-            Voxel X coordinate.
-        vy: float
-            Voxel Y coordinate.
-        vz: float
-            Voxel Z coordinate.
-        scale: float
-            Voxel resolution in mm. Defaults to 2.0.
+        image: NiftiImage
+            Image containing the region.
+        members: list[tuple[int, float]]
+            Flat index and value of every voxel in the region.
 
         Returns
         --------
-            tuple[float, float, float]: tuple of 3 floats
-                MNI (x, y, z) coordinates in millimeters.
+            tuple[int, int, int]: tuple of 3 integers
+                Voxel indices of the representative centre.
         """
-        mni_x: float = round(90.0 - scale * vx, 1)
-        mni_y: float = round(-126.0 + scale * vy, 1)
-        mni_z: float = round(-72.0 + scale * vz, 1)
-        return (mni_x, mni_y, mni_z)
+        voxels: list[tuple[Voxel, float]] = [
+            (image.voxel_at(flat), value) for flat, value in members
+        ]
+        total: float = sum(value for _, value in voxels)
+        centre: list[float] = [
+            sum(voxel[axis] * value for voxel, value in voxels) / total
+            for axis in range(3)
+        ]
+        median: float = sorted(value for _, value in voxels)[len(voxels) // 2]
+        return min(
+            (voxel for voxel, value in voxels if value >= median),
+            key=lambda v: sum((v[axis] - centre[axis]) ** 2 for axis in range(3)),
+        )
+
+    def _locate_labels(
+        self,
+        atlas_type: str,
+        image_rels: list[str],
+        labels: list[tuple[int, str, Voxel]],
+    ) -> dict[int, tuple[float, float, float]]:
+        """Determine an MNI centre for every label that has any voxels.
+
+        FSL label coordinates are voxel indices into the first image listed in
+        the atlas XML, whatever its resolution. A few of them are placeholders
+        (0, 0, 0) or lie outside their own region, so each one is checked
+        against that image and, where it fails, replaced by a centre measured
+        from the first listed image in which the region has any voxels.
+
+        Parameters
+        ------------
+        atlas_type: str
+            'Label' or 'Probabilistic'.
+        image_rels: list[str]
+            Image paths in XML order.
+        labels: list[tuple[int, str, tuple[int, int, int]]]
+            Label index, name and XML voxel coordinate.
+
+        Returns
+        --------
+            dict[int, tuple[float, float, float]]: dictionary object
+                MNI centre by label index. Background and empty labels are absent.
+        """
+        is_label: bool = atlas_type == "Label"
+        pending: dict[int, Voxel] = {
+            idx: voxel for idx, _, voxel in labels if not (is_label and idx == 0)
+        }
+        centres: dict[int, tuple[float, float, float]] = {}
+
+        for position, image_rel in enumerate(image_rels):
+            if not pending:
+                break
+            image = NiftiImage.open(self._image_path(image_rel))
+            for vol_idx, volume in enumerate(image.iter_volumes()):
+                candidates: list[int] = [
+                    idx for idx in pending if is_label or idx == vol_idx
+                ]
+                if position == 0:
+                    for idx in candidates:
+                        voxel = pending[idx]
+                        flat = image.flat_index(voxel) if any(voxel) else None
+                        if flat is not None and (
+                            volume[flat] == idx
+                            if is_label
+                            else volume[flat] >= self.MIN_PROBABILITY
+                        ):
+                            centres[idx] = image.voxel_to_mni(voxel)
+                            del pending[idx]
+
+                members: dict[int, list[tuple[int, float]]] = {
+                    idx: [] for idx in candidates if idx in pending
+                }
+                if not members:
+                    continue
+                if is_label:
+                    for flat, value in enumerate(volume):
+                        if value in members:
+                            members[int(value)].append((flat, 1.0))
+                else:
+                    members[vol_idx] = [
+                        (flat, value)
+                        for flat, value in enumerate(volume)
+                        if value >= self.MIN_PROBABILITY
+                    ]
+                for idx, region in members.items():
+                    if region:
+                        centres[idx] = image.voxel_to_mni(
+                            self._central_voxel(image, region)
+                        )
+                        del pending[idx]
+        return centres
+
+    def _image_path(self, image_rel: str) -> Path:
+        """Resolve an atlas XML image reference to a file path.
+
+        Parameters
+        ------------
+        image_rel: str
+            Extensionless image path from the atlas XML.
+
+        Returns
+        --------
+            Path: Path object
+                Path to the .nii.gz file.
+        """
+        return self._fsl_dir / (image_rel.lstrip("/") + ".nii.gz")
 
     def _parse_xml_metadata(self, xml_path: Path) -> dict[str, Any]:
         """Extract atlas metadata, image paths, and labels from FSL XML.
@@ -140,26 +381,16 @@ class FSLAtlasDatabaseBuilder:
             else "Probabilistic"
         )
 
-        chosen_img_rel: str = ""
-        if header is not None:
-            images = header.findall("images")
-            for img in images:
-                f = img.findtext("imagefile")
-                if f and "2mm" in f:
-                    chosen_img_rel = f
-                    break
-            if not chosen_img_rel and images:
-                first_f = images[0].findtext("imagefile")
-                if first_f:
-                    chosen_img_rel = first_f
-
-        scale_mm: float = 2.0
-        if "0.5mm" in chosen_img_rel or "p5mm" in chosen_img_rel:
-            scale_mm = 0.5
-        elif "1mm" in chosen_img_rel:
-            scale_mm = 1.0
-
-        labels_data: list[tuple[int, str, float, float, float]] = []
+        image_rels: list[str] = (
+            [
+                rel.strip()
+                for img in header.findall("images")
+                if (rel := img.findtext("imagefile"))
+            ]
+            if header is not None
+            else []
+        )
+        xml_labels: list[tuple[int, str, Voxel]] = []
         data_elem: ET.Element | None = root.find("data")
         if data_elem is not None:
             for lbl in data_elem.findall("label"):
@@ -168,13 +399,54 @@ class FSLAtlasDatabaseBuilder:
                 except ValueError:
                     continue
                 label_text: str = (lbl.text or "").strip()
-                vx = float(lbl.get("x", "0"))
-                vy = float(lbl.get("y", "0"))
-                vz = float(lbl.get("z", "0"))
-                mni_x, mni_y, mni_z = self._convert_label_voxel_to_mni(
-                    vx, vy, vz, scale=scale_mm
+                voxel: Voxel = (
+                    int(float(lbl.get("x", "0"))),
+                    int(float(lbl.get("y", "0"))),
+                    int(float(lbl.get("z", "0"))),
                 )
-                labels_data.append((idx_val, label_text, mni_x, mni_y, mni_z))
+                xml_labels.append((idx_val, label_text, voxel))
+
+        # Volume n of a probabilistic image is label n. Striatum-Connectivity-3sub
+        # breaks this: it lists the 7-target image but has 3 labels. FSL builds
+        # it by giving each voxel its most likely of five targets, then merging
+        # rostral-motor, caudal-motor and parietal into "sensorimotor", so only
+        # the discrete summary image holds its regions.
+        # https://fsl.fmrib.ox.ac.uk/fsl/docs/other/striatumconn.html
+        # Tziortzi et al. (2014), https://doi.org/10.1093/cercor/bhs397
+        value_offset: int = 0
+        if (
+            atlas_type != "Label"
+            and image_rels
+            and NiftiImage.open(self._image_path(image_rels[0])).num_vols
+            > len(xml_labels)
+        ):
+            image_rels = [
+                rel.strip()
+                for img in root.findall("header/images")
+                if (rel := img.findtext("summaryimagefile"))
+            ]
+            if not image_rels:
+                raise ValueError(
+                    f"More volumes than labels and no summary image: {xml_path}"
+                )
+            atlas_type = "Label"
+            # Summary images store label index + 1 (see fsl.data.atlases in fslpy).
+            value_offset = 1
+
+        chosen_img_rel: str = next(
+            (rel for rel in image_rels if "2mm" in rel),
+            image_rels[0] if image_rels else "",
+        )
+        centres = self._locate_labels(
+            atlas_type,
+            image_rels,
+            [(idx + value_offset, text, voxel) for idx, text, voxel in xml_labels],
+        )
+        labels_data: list[tuple[int, str, float, float, float]] = [
+            (idx, text, *centres[idx + value_offset])
+            for idx, text, _ in xml_labels
+            if idx + value_offset in centres
+        ]
 
         return {
             "key": xml_path.stem,
@@ -182,6 +454,7 @@ class FSLAtlasDatabaseBuilder:
             "name": raw_name,
             "atlas_type": atlas_type,
             "image_rel": chosen_img_rel,
+            "value_offset": value_offset,
             "labels": labels_data,
         }
 
@@ -266,7 +539,7 @@ class FSLAtlasDatabaseBuilder:
         return recorded
 
     def _ingest_2mm_discrete_labels(
-        self, atlas_id: int, raw_bytes: bytes, dt: int
+        self, atlas_id: int, raw_bytes: bytes, dt: int, value_offset: int
     ) -> int:
         """Ingest 2mm discrete label atlas (uint8, int16, or float32).
 
@@ -278,6 +551,8 @@ class FSLAtlasDatabaseBuilder:
             Raw uncompressed NIfTI bytes.
         dt: int
             NIfTI datatype code.
+        value_offset: int
+            Amount by which voxel values exceed label indices.
 
         Returns
         --------
@@ -308,13 +583,13 @@ class FSLAtlasDatabaseBuilder:
                             self._voxel_coords_to_id(i, j, k),
                             atlas_id,
                             100,
-                            label_idx,
+                            label_idx - value_offset,
                         )
                         recorded += 1
         return recorded
 
     def _ingest_1mm_discrete_labels(
-        self, atlas_id: int, raw_bytes: bytes
+        self, atlas_id: int, raw_bytes: bytes, value_offset: int
     ) -> int:
         """Ingest 1mm discrete label atlas sampled at 2mm grid centers.
 
@@ -324,6 +599,8 @@ class FSLAtlasDatabaseBuilder:
             Atlas identifier.
         raw_bytes: bytes
             Raw uncompressed NIfTI bytes.
+        value_offset: int
+            Amount by which voxel values exceed label indices.
 
         Returns
         --------
@@ -347,7 +624,7 @@ class FSLAtlasDatabaseBuilder:
                             self._voxel_coords_to_id(i, j, k),
                             atlas_id,
                             100,
-                            lbl,
+                            lbl - value_offset,
                         )
                         recorded += 1
         return recorded
@@ -470,6 +747,22 @@ class FSLAtlasDatabaseBuilder:
             int: integer object
                 Total count of unique populated voxels.
         """
+        xml_files: list[Path] = sorted(self._fsl_dir.glob("*.xml"))
+        human_xmls: list[Path] = [
+            x
+            for x in xml_files
+            if not any(
+                x.name.startswith(p) for p in self.EXCLUDED_ATLAS_PREFIXES
+            )
+        ]
+
+        # Read every atlas before replacing the output, so that a missing or
+        # unreadable image cannot destroy an existing database.
+        sys.stdout.write(f"Locating labels in {len(human_xmls)} human FSL atlases...\n")
+        atlas_metas: list[dict[str, Any]] = [
+            self._parse_xml_metadata(x) for x in human_xmls
+        ]
+
         self._output_db_path.parent.mkdir(parents=True, exist_ok=True)
         if self._output_db_path.exists():
             self._output_db_path.unlink()
@@ -510,18 +803,8 @@ class FSLAtlasDatabaseBuilder:
             """
         )
 
-        xml_files: list[Path] = sorted(self._fsl_dir.glob("*.xml"))
-        human_xmls: list[Path] = [
-            x
-            for x in xml_files
-            if not any(
-                x.name.startswith(p) for p in self.EXCLUDED_ATLAS_PREFIXES
-            )
-        ]
-
         sys.stdout.write(f"Extracting {len(human_xmls)} human FSL atlases...\n")
-        for atlas_id, xml_path in enumerate(human_xmls, start=1):
-            meta = self._parse_xml_metadata(xml_path)
+        for atlas_id, meta in enumerate(atlas_metas, start=1):
             labels = meta["labels"]
             cursor.execute(
                 """
@@ -551,7 +834,7 @@ class FSLAtlasDatabaseBuilder:
                 )
 
             img_rel: str = meta["image_rel"]
-            nii_path: Path = self._fsl_dir / (img_rel.lstrip("/") + ".nii.gz")
+            nii_path: Path = self._image_path(img_rel)
             if not nii_path.exists():
                 continue
 
@@ -565,11 +848,15 @@ class FSLAtlasDatabaseBuilder:
             if "0.5mm" in str(nii_path):
                 self._ingest_05mm_probabilistic(atlas_id, raw_data, num_vols)
             elif "1mm" in str(nii_path) and meta["atlas_type"] == "Label":
-                self._ingest_1mm_discrete_labels(atlas_id, raw_data)
+                self._ingest_1mm_discrete_labels(
+                    atlas_id, raw_data, meta["value_offset"]
+                )
             elif "1mm" in str(nii_path):
                 self._ingest_1mm_probabilistic(atlas_id, raw_data, num_vols)
             elif meta["atlas_type"] == "Label":
-                self._ingest_2mm_discrete_labels(atlas_id, raw_data, dt)
+                self._ingest_2mm_discrete_labels(
+                    atlas_id, raw_data, dt, meta["value_offset"]
+                )
             else:
                 self._ingest_2mm_probabilistic(atlas_id, raw_data, num_vols)
 

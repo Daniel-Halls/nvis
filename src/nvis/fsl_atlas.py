@@ -203,6 +203,11 @@ class FSLAtlasClient:
     MNI_DIM2: int = 109
     MNI_DIM3: int = 91
 
+    # The first hit is shown as the headline region, and discrete atlases all
+    # score 100. This one holds connectivity classes, so at a tie the anatomical
+    # name (e.g. putamen rather than limbic) goes first.
+    TIES_RANKED_LAST: frozenset[str] = frozenset({"Striatum-Connectivity-3sub"})
+
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize client and resolve database location.
 
@@ -504,7 +509,13 @@ class FSLAtlasClient:
             )
             return fail_res
 
-        hits_list.sort(key=lambda h: (-h.probability, h.atlas_key))
+        hits_list.sort(
+            key=lambda h: (
+                -h.probability,
+                h.atlas_key in self.TIES_RANKED_LAST,
+                h.atlas_key,
+            )
+        )
         final_res: FSLCoordinateResult = FSLCoordinateResult(
             x=x,
             y=y,
